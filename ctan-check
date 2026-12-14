@@ -77,7 +77,7 @@ synced() {
 
 signed() {
 	gpgv --status-fd 1 --keyring "$CACHE/texlive.gpg" "$2" "$1" 2>/dev/null |
-		grep -q "^\[GNUPG:\] VALIDSIG .* $KEY\$"
+		grep "^\[GNUPG:\] VALIDSIG .* $KEY\$" >/dev/null
 }
 
 # Copy the sample from the master. Manifest: sha512, mtime, path, encoded path.
@@ -113,7 +113,7 @@ probe() {
 
 	# Without a usable timestamp only the grace period itself excuses a file.
 	t=$([[ ${code[0]-} == 200.0 ]] && synced "$dir/0") || t=
-	lag=?
+	lag='?'
 	[[ $t ]] && lag=$(((NOW - t) / 3600)) && lag=$((lag > 0 ? lag : 0))
 	[[ $t ]] && ((t < NOW)) || t=$NOW
 
@@ -156,6 +156,7 @@ probe() {
 export TLPDB
 export -f probe signed synced
 
+# shellcheck disable=SC2016
 survey() { xargs -rd '\n' -n 1 -P "$jobs" bash -c 'probe "$1"' _; }
 
 fetch "$MASTER"/{CTAN.sites,FILES.byname.gz} "$CACHE/" || die "cannot read from $MASTER"
