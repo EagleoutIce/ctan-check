@@ -1,0 +1,54 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mirrors:
+        description: Mirror URLs separated by spaces, or "all"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event_name }}-${{ github.ref }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck ctan-check test/run
+      - run: test/run
+
+  mirrors:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check mirrors
+        shell: bash
+        env:
+          MIRRORS: ${{ inputs.mirrors }}
+          CTAN_CACHE: ${{ github.workspace }}/cache
+        run: |
+          [[ $MIRRORS == all ]] && MIRRORS=-a
+          read -ra args <<<"$MIRRORS"
+          ./ctan-check "${args[@]}" | tee report.tsv
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat report.tsv; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: report
+          path: |
+            report.tsv
+            cache/evidence
