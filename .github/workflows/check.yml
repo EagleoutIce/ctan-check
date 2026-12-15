@@ -1,9 +1,12 @@
 name: check
 
 on:
+  # The results that runs add to history/ start nothing.
   push:
     branches: [main]
+    paths-ignore: ['history/**']
   pull_request:
+    paths-ignore: ['history/**']
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
