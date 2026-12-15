@@ -52,10 +52,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          ref: history
-          path: history
       - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl rsync gpgv
       # Caches cannot be changed, so save a new one per run and restore the latest.
       - uses: actions/cache/restore@v6
@@ -93,16 +89,15 @@ jobs:
             ctan-check.evidence
             mirrors.csv
           key: results-v4-${{ github.run_id }}-${{ github.run_attempt }}
-      # Add the run to the history branch and summarize it.
+      # Add the run to history/ and summarize it.
       - name: Summary
         if: always() && hashFiles('mirrors.csv') != ''
         run: |
           site/build ctan-check.csv mirrors.csv history _site
           cat _site/summary.md >>"$GITHUB_STEP_SUMMARY"
-          cd history
-          git add -A
+          git add history
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-            commit -qm "data: run of $(date -u +%F)" && git push -q origin history || true
+            commit -qm "data: run of $(date -u +%F)" && git pull -q --rebase && git push -q || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:

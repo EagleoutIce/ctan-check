@@ -19,11 +19,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v7
+      # The latest commit, with the history of this run.
       - uses: actions/checkout@v7
         with:
-          ref: history
-          path: history
+          ref: ${{ github.ref_name }}
       - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl
       - uses: actions/cache/restore@v6
         with:
