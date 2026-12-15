@@ -1,202 +1,1318 @@
-#!/usr/bin/env bash
+#!/usr/bin/env perl
 # Check that CTAN mirrors serve unmodified files.
-set -euo pipefail
-export LC_ALL=C TZ=UTC
+use v5.26;
+use warnings;
+use Digest::MD5;
+use File::Basename qw(dirname);
+use File::Copy     qw(copy move);
+use File::Find     qw(find finddepth);
+use File::Path     qw(make_path remove_tree);
+use File::Temp     qw(tempdir);
+use FindBin        qw($RealBin);
+use Getopt::Std;
+use List::Util qw(max min shuffle sum0);
+use IO::Handle;
+use POSIX      qw(strftime WNOHANG);
+use Pod::Usage qw(pod2usage);
+use Storable   qw(store retrieve);
+use Text::CSV;
+use Time::HiRes qw(sleep);
+use Time::Local qw(timegm);
 
-usage() {
-	cat <<'USAGE'
-usage: ctan-check [-n files] [-s bytes] [-g hours] [-j jobs] -a | mirror-url ...
+my $MASTER  = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
+my $MIRRORS = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
+my $KNOWN   = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
+my $CACHE   = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
+my $RATE    = $ENV{CTAN_RATE}    // '1/s';
+my $KEY_URL = 'https://tug.org/texlive/files/texlive.asc';
+my $KEY     = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
+my $TLPDB   = 'systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512';
+my @RSYNC   = qw(timeout --foreground 1h rsync --timeout=300 --contimeout=30);
+my $SAVE    = $ENV{CTAN_SAVE} // 600;
+my @FILE    = qw(path size modified md5);
+my @MIRROR = qw(web rsync official protocols checked status warning verified web_check rsync_check server_hash
+    hours_behind listed hashed differences notice);
 
-  -a  check all HTTP(S) mirrors in CTAN.sites
-  -n  random files to compare per run       (default 8)
-  -s  largest file to sample, in bytes      (default 1048576)
-  -g  grace period for recent updates       (default 24)
-  -j  mirrors checked at the same time      (default 12)
+$ENV{LC_ALL}              = 'C';
+$ENV{TZ}                  = 'UTC';
+$ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 
-Prints: status, hours behind, files matching, mirror, details.
+# Findings that need a look, the others are harmless.
+my %PROBLEM = (bad => 'SECURITY', size => 'SECURITY', map { $_ => 'check' } qw(old missing extra time known));
 
-  OK          everything matches
-  PENDING     differs only in files updated within the grace period
-  OUTDATED    last sync is older than the grace period
-  MISSING     lacks a file it should have
-  INCOMPLETE  some files could not be fetched
-  DOWN        nothing could be fetched
-  MODIFIED    content differs and no recent update explains it
+# Progress goes to STDERR: lines that stay, and one live line on a terminal.
+open my $log, '>&', \*STDERR or die "cannot write to STDERR: $!\n";
+$log->autoflush;
+my $is_terminal = -t $log;            ## no critic (ProhibitInteractiveTest)
 
-Exit code: 0 no modified files, 1 modified files found, 2 check failed.
-USAGE
+sub elapsed {
+    my $s = time - $_[0];
+    return sprintf '%d:%02d:%02d', $s / 3600, $s / 60 % 60, $s % 60;
 }
 
-die() { echo "ctan-check: $*" >&2; exit 2; }
+sub note {
+    my ($text) = @_;
+    print {$log} $is_terminal ? "\r\e[K" : '', '[', elapsed($^T), "] $text\n";
+    return;
+}
 
-MASTER=${CTAN_MASTER:-rsync://rsync.dante.ctan.org/CTAN}
-CACHE=${CTAN_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ctan-check}
-RATE=${CTAN_RATE:-1/s}
-RECHECK=${CTAN_RECHECK:-60}
-KEY_URL=https://tug.org/texlive/files/texlive.asc
-KEY=C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC
-TLPDB=systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512
-files=8 size=1048576 grace=24 jobs=12 all=
+sub live {
+    my ($text) = @_;
+    print {$log} "\r\e[K", substr $text, 0, 100 if $is_terminal;
+    return;
+}
 
-while getopts an:s:g:j:h opt; do
-	case $opt in
-		a) all=1 ;;
-		n) files=$OPTARG ;;
-		s) size=$OPTARG ;;
-		g) grace=$OPTARG ;;
-		j) jobs=$OPTARG ;;
-		h) usage; exit ;;
-		*) usage >&2; exit 2 ;;
-	esac
-done
-shift $((OPTIND - 1))
-if [[ $all ]]; then (($# == 0)); else (($#)); fi || { usage >&2; exit 2; }
-for v in "$files" "$size" "$grace" "$jobs"; do
-	[[ $v =~ ^[1-9][0-9]{0,11}$ ]] || die "not a positive number: $v"
-done
-for tool in awk curl gpg gpgv jq rsync sha512sum shuf xargs; do
-	command -v "$tool" >/dev/null || die "$tool is required"
-done
+sub red { return $is_terminal ? "\e[1;31m$_[0]\e[0m" : $_[0] }
 
-mkdir -p "$CACHE"
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-GRACE=$((grace * 3600))
-LIMIT=$((size * 2 + 65536))
-export CACHE GRACE KEY LIMIT RATE TMP
+sub host { return $_[0] =~ s{^\w+://([^/]+).*}{$1}r }
 
-fetch() { rsync -tL --timeout=60 --contimeout=30 "$@"; }
-[[ $MASTER == rsync://* ]] || fetch() { rsync -tL "$@"; }
+sub fail { print {*STDERR} "ctan-check: @_\n"; exit 2 }
+
+# Cells are kept as one character in memory.
+my %CELL = (
+    ''      => ' ',
+    ok      => '=',
+    hash    => '#',
+    late    => 'l',
+    time    => 't',
+    size    => 's',
+    bad     => 'b',
+    old     => 'o',
+    missing => 'm',
+    link    => 'k',
+    known   => 'n'
+);
+
+my %opt =
+    (b => 0, d => 5, g => 24, j => 12, n => 1000, o => "$RealBin/ctan-check.csv", s => 50_000_000, w => 20);
+getopts('afuhb:d:g:j:n:o:s:w:', \%opt) or pod2usage(2);
+pod2usage(-verbose => 2, -noperldoc => 1, -exitval => 0) if $opt{h};
+pod2usage(2)                                             if $opt{a} || $opt{u} ? @ARGV : !@ARGV;
+for (qw(b d g j n s w)) {
+    fail("not a positive number: -$_ $opt{$_}") if $opt{$_} !~ /^\d{1,12}$/ || !$opt{$_} && !/[bd]/;
+}
+
+# Larger answers cannot be one of the sampled files.
+my $limit = 2 * $opt{s} + 65536;
+
+my $tmp    = tempdir(CLEANUP => 1);
+my $parser = Text::CSV->new({ binary => 1, decode_utf8 => 0, eol => "\n" });
+
+# On Ctrl-C stop running children and save what is finished. The exit removes $tmp.
+my (%child, @unsaved, $is_saving, $is_stopped, $is_changed);
+my $saved = time;
+$SIG{INT} = $SIG{TERM} = sub {
+    kill TERM => keys %child;
+    $is_stopped = 1;
+    return                if $is_saving;
+    save(splice @unsaved) if @unsaved || $is_changed;
+    exit 2;
+};
+my $base     = $opt{o} =~ s/\.csv$//r;
+my $evidence = "$base.evidence";
+
+# What is known about the master.
+my %master;    # path => [size or link target, time, index, MD5]
+my @paths;     # index => path
+my %dir;       # directory => time
+my %moved;     # files that changed during the check
+my $now;       # time of the last update
+
+# Results: mirror => cells, path => mirror => cell, mirror => row.
+my (%column, %extra, %mirror);
+
+# Size, time and MD5 of differing files: mirror => path => text.
+my %detail;
+
+# Files that differ somewhere: path => [problem, number of mirrors].
+my %differs;
+
+# Entries of the files that are on the master. A slice of the hash would add others.
+sub known {
+    return map { $master{$_} // () } @_;
+}
+
+sub lines {
+    my ($file) = @_;
+    open my $fh, '<', $file or return;
+    chomp(my @lines = <$fh>);
+    return @lines;
+}
+
+sub write_file {
+    my ($file, @data) = @_;
+    open my $fh, '>', $file or fail("cannot write $file: $!");
+    print {$fh} @data;
+    close $fh or fail("cannot write $file: $!");
+    return;
+}
+
+sub utc { return strftime('%Y-%m-%dT%H:%M:%SZ', gmtime $_[0]) }
+
+sub md5 {
+    my ($file) = @_;
+    open my $fh, '<:raw', $file or return '';
+    return Digest::MD5->new->addfile($fh)->hexdigest;
+}
 
 # "2026-12-14-18-02" (UTC) to epoch
-synced() {
-	local t
-	t=$(grep -Exm1 '[0-9]{4}(-[0-9]{2}){4}' "$1" 2>/dev/null) || return
-	date -d "${t:0:10} ${t:11:2}:${t:14:2}" +%s 2>/dev/null
+sub synced {
+    for (lines($_[0])) {
+        return eval { timegm(0, $5, $4, $3, $2 - 1, $1) } if /^(\d{4})-(\d\d)-(\d\d)-(\d\d)-(\d\d)$/;
+    }
+    return;
 }
 
-signed() {
-	gpgv --status-fd 1 --keyring "$CACHE/texlive.gpg" "$2" "$1" 2>/dev/null |
-		grep "^\[GNUPG:\] VALIDSIG .* $KEY\$" >/dev/null
+# Run a function for every mirror in its own process and keep what it returns.
+# Another function is called after each mirror and returns a text to show.
+sub parallel {
+    my ($what, $work, $done, @queue) = @_;
+    my ($count, $all) = (0, scalar @queue);
+    note("$what $all mirrors, up to $opt{j} at a time");
+    while (@queue || %child) {
+        if (@queue && keys %child < $opt{j}) {
+            my $m = shift @queue;
+            defined(my $pid = fork) or fail("cannot fork: $!");
+            if ($pid) { $child{$pid} = $m; $m->{started} = time; next }
+            $SIG{INT} = $SIG{TERM} = 'DEFAULT';
+            open STDERR, '>', '/dev/null';
+            eval { store($work->($m), "$m->{dir}/result") } or note("$m->{name}: $@");
+            POSIX::_exit(0);
+        }
+        my $pid = waitpid -1, WNOHANG;
+        if (my $m = delete $child{$pid}) {
+            %$m = (%$m, %{ retrieve("$m->{dir}/result") }) if -s "$m->{dir}/result";
+            unlink "$m->{dir}/result";
+            $count++;
+            my $text = $done->($m) // next;
+            note("$count/$all " . host($m->{name}) . ': ' . ($text =~ /^MODIFIED/ ? red($text) : $text));
+            next;
+        }
+        my ($slow) = sort { $a->{started} <=> $b->{started} } values %child;
+        live(
+            sprintf '[%s] %s: %d/%d done, %d running, longest %s (%s)',
+            elapsed($^T), $what, $count, $all,
+            scalar keys %child,
+            host($slow->{name}),
+            elapsed($slow->{started})
+        );
+        sleep 0.2;
+    }
+    live('');
+    return;
 }
 
-# Copy the sample from the master. Manifest: sha512, mtime, path, encoded path.
-snapshot() {
-	fetch --files-from="$TMP/sample" --delete-missing-args "$MASTER/" "$TMP/ref/" ||
-		die "cannot read from $MASTER"
-	signed "$TMP/ref/$TLPDB"{,.asc} || die "master has a bad TeX Live signature"
-	local path sum
-	while IFS= read -r path; do
-		[[ -f $TMP/ref/$path ]] || continue
-		sum=$(sha512sum <"$TMP/ref/$path")
-		printf '%s\t%s\t%s\t%s\n' "${sum%% *}" "$(stat -c %Y "$TMP/ref/$path")" "$path" \
-			"$(jq -rn --arg p "$path" '$p | @uri | gsub("%2F"; "/")')"
-	done <"$TMP/sample" >"$TMP/manifest"
-	NOW=$(synced "$TMP/ref/timestamp") || die "master has no valid timestamp"
-	export NOW
+# Call a function with path, size or link target, time and type of every entry.
+# Other lines are a message of the server, which can be kept.
+sub list {
+    my ($url, $each, $message) = @_;
+    open my $fh, '-|', @RSYNC, qw(-rl8 --no-h --list-only), "$url/" or return;
+    while (<$fh>) {
+        my ($type, $size, $time, $path) = /^([-dl])\S+ +(\d+) (\S+ \S+) (.*)/;
+        if (!$type) { push @$message, $_ if $message; next }
+        next if $path eq 'timestamp';
+        if ($type eq 'l') {
+            ($path, $size) = split / -> /, $path, 2;
+            $size =~ s{^/rsyncd-munged/}{};
+            ($size, $time) = ("->$size", '');
+        }
+        $each->($path, $size, $time, $type);
+    }
+    close $fh;
+    return grep { $? >> 8 == $_ } 0, 23, 24;
 }
 
-# One mirror, one connection, one request at a time.
-probe() {
-	local url=${1%/} dir i=-1 ok=0 late=0 gone=0 failed=0 total=0 bad=() code=()
-	local n status t lag sum mtime path got keep verdict
-	dir=$(mktemp -d -p "$TMP")
-
-	while read -r n status; do
-		code[n]=$status
-	done < <(awk -F'\t' -v u="$url" -v d="$dir" \
-		'{ printf "url = \"%s/%s\"\noutput = \"%s/%d\"\n", u, $4, d, NR - 1 }' "$TMP/manifest" |
-		curl -qsLK - --rate "$RATE" --fail-early --connect-timeout 15 --max-time 90 \
-			--retry 2 --retry-max-time 60 --max-redirs 3 --proto-redir =http,https \
-			--max-filesize "$LIMIT" -A 'ctan-check/1.0' \
-			-w '%{urlnum} %{http_code}.%{exitcode}\n')
-
-	# Without a usable timestamp only the grace period itself excuses a file.
-	t=$([[ ${code[0]-} == 200.0 ]] && synced "$dir/0") || t=
-	lag='?'
-	[[ $t ]] && lag=$(((NOW - t) / 3600)) && lag=$((lag > 0 ? lag : 0))
-	[[ $t ]] && ((t < NOW)) || t=$NOW
-
-	while IFS=$'\t' read -r sum mtime path _; do
-		((++i)) || continue
-		((++total))
-		case ${code[i]-} in
-			200.0 | 200.63) # 63: larger than any sampled file
-				got=$(sha512sum 2>/dev/null <"$dir/$i")
-				if [[ ${got%% *} == "$sum" ]]; then
-					((++ok))
-				elif [[ $path == "$TLPDB"* && ${code[1]-} == 200.0 && ${code[2]-} == 200.0 ]]; then
-					# an old digest is fine, an unsigned one is not
-					if signed "$dir/1" "$dir/2"; then ((++late)); else bad+=("$path"); fi
-				elif ((mtime > t - GRACE)); then
-					((++late))
-				else
-					bad+=("$path")
-				fi ;;
-			404.* | 410.*) if ((mtime > t - GRACE)); then ((++late)); else ((++gone)); fi ;;
-			*) ((++failed)) ;;
-		esac
-		if [[ ${bad[*]: -1} == "$path" ]]; then
-			keep=$CACHE/evidence/${url//[^A-Za-z0-9.-]/_}/$path
-			mkdir -p "${keep%/*}" && cp "$dir/$i" "$keep" 2>/dev/null
-		fi
-	done <"$TMP/manifest"
-
-	if ((${#bad[@]})); then verdict=MODIFIED
-	elif ((failed == total)); then verdict=DOWN
-	elif ((gone)); then verdict=MISSING
-	elif [[ $lag != '?' ]] && ((lag * 3600 >= GRACE)); then verdict=OUTDATED
-	elif ((failed)); then verdict=INCOMPLETE
-	elif ((late)); then verdict=PENDING
-	else verdict=OK
-	fi
-	printf '%s\t%s\t%s\t%s\t%s\n' "$verdict" "$lag" "$ok/$total" "$url" "${bad[*]}"
-	rm -rf "$dir"
+# Copy files in one connection. Missing files are no error.
+sub rsync_files {
+    my ($url, $to, @files) = @_;
+    write_file("$to.files", map { "$_\0" } @files);
+    return !system @RSYNC, qw(--no-motd -tL0 --ignore-missing-args), "--max-size=$limit",
+        "--files-from=$to.files",
+        "$url/", "$to/";
 }
-export TLPDB
-export -f probe signed synced
 
-# shellcheck disable=SC2016
-survey() { xargs -rd '\n' -n 1 -P "$jobs" bash -c 'probe "$1"' _; }
+# Let the server hash files, without downloading them. Returns whether all went
+# well, and path => MD5. A function can be called with the MD5s of each part. Servers are silent while they read, so split the work.
+sub checksums {
+    my ($url, $each, @files) = @_;
+    my ($ok, %md5) = (1);
+    my $size   = sum0 map { $_->[0] } known(@files);
+    my $hashed = 0;
+    while ($ok && @files) {
+        my ($bytes, @batch) = (0);
 
-fetch "$MASTER"/{CTAN.sites,FILES.byname.gz} "$CACHE/" || die "cannot read from $MASTER"
-if ! signed_key=$(curl -qsSfL --max-time 60 --retry 2 -z "$CACHE/texlive.asc" -R \
-	-o "$CACHE/texlive.asc" "$KEY_URL" 2>&1); then
-	[[ -s $CACHE/texlive.asc ]] || die "no TeX Live key: $signed_key"
-fi
-gpg --batch --yes --dearmor -o "$CACHE/texlive.gpg" "$CACHE/texlive.asc"
+        # Rsync gets slow with very long lists.
+        while (@files && (!@batch || $bytes < 4e9 && @batch < 40_000)) {
+            push @batch, shift @files;
+            $bytes += $master{ $batch[-1] }[0] if $master{ $batch[-1] };
+        }
+        note(
+            sprintf '%s: hashing on the server, %.1f of %.1f GB done',
+            host($url),
+            $hashed / 1e9,
+            $size / 1e9
+        ) if $bytes;
+        $hashed += $bytes;
+        my $list = "$tmp/$$.files";
+        write_file($list, map { "$_\0" } @batch);
+        make_path("$tmp/empty");
+        open my $fh, '-|', @RSYNC, qw(--timeout=1800 --no-motd -nc80 --ignore-missing-args),
+            '--out-format=%C %n', "--files-from=$list", "$url/", "$tmp/empty/"
+            or return 0;
+        my %batch;
+        while (<$fh>) { $batch{$2} = $1 if /^([0-9a-f]{32}) (.*)/ }
+        close $fh;
+        $ok = grep { $? >> 8 == $_ } 0, 23, 24;
+        $each->(%batch) if $each;
+        @md5{ keys %batch } = values %batch;
+    }
+    return $ok, %md5;
+}
 
-{
-	printf '%s\n' timestamp "$TLPDB" "$TLPDB.asc"
-	gzip -dc "$CACHE/FILES.byname.gz" |
-		awk -F ' [|] ' -v max="$size" -v skip="$TLPDB" \
-			'$2 > 0 && $2 + 0 <= max && index($3, skip) != 1 && $3 != "timestamp" &&
-			$3 !~ /(^|\/)\.\.(\/|$)/ { print $3 }' |
-		shuf -n "$files"
-} >"$TMP/sample"
-snapshot
+# Returns path => [HTTP code and curl exit code, final URL]. One connection, one
+# request at a time.
+sub web_files {
+    my ($url, $to, @files) = @_;
+    write_file(
+        "$to.curl",
+        map {
+            my $path = s{([^A-Za-z0-9._~/-])}{sprintf '%%%02X', ord $1}ger;
+            qq(url = "$url/$path"\noutput = "$to/$_"\n)
+        } @files
+    );
+    open my $fh, '-|', qw(curl -qsL --create-dirs --fail-early --connect-timeout 15 --max-time 90
+        --retry 2 --retry-max-time 60 --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
+        '--rate', $RATE, '--max-filesize', $limit, '-K', "$to.curl",
+        '-w', '%{http_code}.%{exitcode} %{url_effective} %{filename_effective}\n'
+        or return;
+    return map { m{^(\S+) (\S+) \Q$to\E/(.*)} ? ($3, [$1, $2]) : () } <$fh>;
+}
 
-if [[ ! $all ]]; then
-	printf '%s\n' "$@"
-else
-	# one URL per host, HTTPS if there is one
-	awk '$1 == "URL:" && $2 ~ /^https?:\/\/[A-Za-z0-9.\/_~:-]+$/ {
-		split($2, part, "/"); host = part[3]
-		if (!(host in url) || $2 ~ /^https/) url[host] = $2
-	} END { for (host in url) print url[host] }' "$CACHE/CTAN.sites" | shuf
-fi >"$TMP/mirrors"
-[[ -s $TMP/mirrors ]] || die "no mirrors found"
-survey <"$TMP/mirrors" >"$TMP/report"
+# Check the TeX Live digest, so that a broken master is noticed.
+sub signed {
+    my ($file) = @_;
+    return -s "$CACHE/texlive.gpg"
+        && `gpgv --status-fd 1 --keyring '$CACHE/texlive.gpg' '$file.asc' '$file' 2>/dev/null` =~
+        /^\[GNUPG:\] VALIDSIG .* $KEY$/m;
+}
 
-# Look twice before blaming a mirror: it may be mid-sync, or the master changed.
-awk -F'\t' '$1 == "MODIFIED" { print $4 }' "$TMP/report" >"$TMP/suspects"
-if [[ -s $TMP/suspects ]]; then
-	sleep "$RECHECK"
-	snapshot
-	{ grep -v '^MODIFIED' "$TMP/report" || true; survey <"$TMP/suspects"; } >"$TMP/second"
-	mv "$TMP/second" "$TMP/report"
-fi
+sub get_key {
+    return !system "curl -qsSfL --max-time 60 --retry 2 '$KEY_URL' |
+		gpg --batch --yes --dearmor -o '$CACHE/texlive.gpg'";
+}
 
-sort -t $'\t' -k 1,1 -k 4,4 "$TMP/report"
-cut -f 1 "$TMP/report" | sort | uniq -c | awk '{ printf "%s%d %s", s, $1, $2; s = ", " } END { print "" }' >&2
-! grep -q '^MODIFIED' "$TMP/report"
+# One row per mirror with its addresses and the last result. The name is the web
+# address, or the rsync address if there is none.
+sub read_mirrors {
+    my ($head, $next) = open_csv($MIRRORS, 'web', 'rsync') or return;
+    while (my $cells = $next->()) {
+        my %row;
+        @row{@$head} = @$cells;
+        $mirror{ $row{web} || $row{rsync} } = \%row;
+    }
+    return;
+}
+
+# Mirrors with possible security issues come first, then those with other warnings.
+sub write_mirrors {
+    my $rank = sub {
+        my $warning = $mirror{ $_[0] }{warning} // '';
+        return $warning =~ /^SECURITY/ ? 0 : $warning ? 1 : 2;
+    };
+    my @names = sort { $rank->($a) <=> $rank->($b) || $a cmp $b } keys %mirror;
+    my @rows  = map {
+        my $row = $_;
+        [map { $_ // '' } @$row{@MIRROR}]
+    } @mirror{@names};
+    write_csv($MIRRORS, \@MIRROR, sub { return shift @rows });
+    return;
+}
+
+# Get the official list from CTAN. Other mirrors stay, but are not official.
+sub update_mirrors {
+    my %host;
+    if (!system @RSYNC, '--no-motd', '-t', "$MASTER/CTAN.sites", "$CACHE/") {
+        for (lines("$CACHE/CTAN.sites")) {
+            my ($url, $scheme, $name) = m{URL:\s+((https?|rsync)://([\w.:-]+)[\w./~:-]*?)/*\s*$} or next;
+            $host{$name}{$scheme} = $url;
+        }
+    }
+    if (!%host) {
+        %mirror ? note("cannot update $MIRRORS, using the old one") : fail("no mirror list from $MASTER");
+        return;
+    }
+    my %was = map { $_ => $mirror{$_}{official} } keys %mirror;
+    $_->{official} = 'no' for values %mirror;
+    for my $h (values %host) {
+        my ($web, $rsync) = ($h->{https} // $h->{http} // '', $h->{rsync} // '');
+        my $row = $mirror{ $web || $rsync } //= {};
+        @$row{qw(web rsync official)} = ($web, $rsync, 'yes');
+        $row->{protocols}             = join '+', grep { $h->{$_} } qw(https http rsync);
+    }
+    for my $name (%was ? sort keys %mirror : ()) {
+        my ($old, $new) = ($was{$name} // 'no', $mirror{$name}{official});
+        note($new eq 'yes' ? "new on CTAN: $name" : "no longer on CTAN: $name") if $old ne $new;
+    }
+    note(scalar(keys %mirror) . " mirrors in $MIRRORS");
+    write_mirrors();
+    return;
+}
+
+# Mirrors from the command line, or all known ones in random order.
+sub select_mirrors {
+    my %seen;
+    my @names = $opt{a} ? shuffle(keys %mirror) : map { find_mirror($_) } @ARGV;
+    return map { +{ name => $_, web => $mirror{$_}{web} || '-', rsync => $mirror{$_}{rsync} || '-' } }
+        grep { !$seen{$_}++ } @names;
+}
+
+# Name of the mirror for a URL. New ones are added to the list.
+sub find_mirror {
+    my ($web, $rsync) = map { s{/+$}{}r } split /,/, $_[0];
+    my ($known) = grep { $web eq $_ || $web eq $mirror{$_}{rsync} } sort keys %mirror;
+    return $known if $known;
+    ($web, $rsync) = ('', $web) if $web =~ /^rsync:/;
+    my $protocols = join '+', map { /^(\w+):/ } $web, $rsync // ();
+    $mirror{ $web || $rsync } =
+        { web => $web, rsync => $rsync // '', official => 'no', protocols => $protocols };
+    return $web || $rsync;
+}
+
+# Regular files up to the size limit, with names that are safe for curl.
+sub hashable {
+    my ($path) = @_;
+    my $size = $master{$path}[0];
+    return $path !~ /["\\]/ && $size =~ /^[1-9]\d*$/ && $size <= $opt{s};
+}
+
+# List all files of a mirror and keep what differs from the master. Also ask for
+# the checksum of one small file, since some servers refuse that.
+sub compare {
+    my ($m) = @_;
+    my ($seen, $count, %delta, @message) = ('', 0);
+    return {} if $m->{rsync} eq '-';
+    my $done = list(
+        $m->{rsync},
+        sub {
+            my ($path, $size, $time, $type) = @_;
+            return if $type eq 'd';
+            $count++;
+            my $here = $master{$path};
+            vec($seen, $here->[2], 1) = 1 if $here;
+            $delta{$path} = [$size, $time] unless $here && $here->[0] eq $size && $here->[1] eq $time;
+        },
+        \@message
+    );
+    my $notice = notice(@message);
+    return { notice => $notice } unless $done && $count;
+    vec($seen, $master{$_}[2], 1) or $delta{$_} = undef for @paths;
+    my ($may_hash) = checksums($m->{rsync}, undef, 'timestamp');
+    rsync_files($m->{rsync}, "$m->{dir}/rsync", 'timestamp');
+    return { listed => $count, delta => \%delta, checksum => $may_hash, notice => $notice };
+}
+
+# Lines of a server message about moved paths or rules, as these may concern us.
+sub notice {
+    my $text = join ' ', grep {
+        /\b(moved?|now (available|provided)|discontinued|deprecated|limit\w*|connections?|blocked|banned|abuse)\b/i
+    } @_;
+    return substr $text =~ s/\s+/ /gr =~ s/^ | $//gr, 0, 500;
+}
+
+# Files on a mirror that still need a hash, those that look suspicious first.
+sub unverified {
+    my ($m) = @_;
+    my (@first, @rest);
+    for my $i (0 .. $#paths) {
+        my $cell = substr $m->{column}, $i, 1;
+        next if $cell eq $CELL{hash};
+        my $path = $paths[$i];
+        next if $master{$path}[0] !~ /^\d/ || $moved{$path};
+        if (exists $m->{delta}{$path}) {
+            my $there = $m->{delta}{$path} // next;
+            push @first, $path if $there->[0] eq $master{$path}[0];
+        }
+        elsif ($cell eq $CELL{bad}) { push @first, $path }
+        else                        { push @rest,  $path }
+    }
+    @rest = shuffle(@rest) if !$m->{checksum};
+    return @first, (grep { is_download($_) } @rest), grep { !is_download($_) } @rest;
+}
+
+# Choose what to hash: everything on the server if it allows that, else some
+# downloads. A few files always come over HTTP(S), as that is what users get, and
+# many if there is no other way.
+sub choose {
+    my ($m) = @_;
+    my @files = unverified($m);
+    if ($m->{checksum}) {
+        my $left = $opt{b} * 1e9;
+        @files = grep { ($left -= $master{$_}[0]) >= 0 } @files if $left;
+    }
+    else {
+        @files = grep { hashable($_) } @files;
+    }
+    my $count = $m->{listed} ? $opt{w} : $opt{n};
+    my @web   = grep { hashable($_) } @files;
+    my @first = grep { is_download($_) } @web;
+    @web = (splice(@first, 0, $count / 2), @web) if $m->{web} ne '-';
+    push @web, grep { hashable($_) } map { $paths[rand @paths] } 1 .. 10 * $count if @web < $count;
+    my %seen;
+    @web            = grep { !$seen{$_}++ } @web;
+    @web            = shuffle(@web) if $m->{listed};
+    $m->{web_files} = $m->{web} eq '-' ? [] : [splice @web, 0, $count];
+    splice @files, $m->{listed} ? min($opt{n}, scalar @files) : 0 if !$m->{checksum};
+
+    # One bit per file, as these lists can be long.
+    my $chosen = '';
+    vec($chosen, $master{$_}[2], 1) = 1 for @files;
+    return { files => $chosen, web_files => $m->{web_files} };
+}
+
+# Hash the chosen files. Returns path => hash, bad or missing, and whether web
+# and rsync worked. Files that differ are kept as evidence.
+sub check_content {
+    my ($m) = @_;
+    my ($web, $rsync) = map { "$m->{dir}/$_" } qw(web rsync);
+    my (%found, %md5, $answers);
+    my $copied = 1;
+
+    my @download = @paths[grep { vec $m->{files}, $_, 1 } 0 .. $#paths];
+    if ($m->{checksum}) {
+        ($copied, %md5) = checksums($m->{rsync}, undef, @download);
+        $found{$_} = $md5{$_} eq $master{$_}[3] ? 'hash' : 'bad' for grep { $master{$_}[3] } keys %md5;
+        @download  = grep { hashable($_) && $found{$_} && $found{$_} eq 'bad' } @download;
+        splice @download, min($opt{n}, scalar @download);
+    }
+    push @download, resized($m);
+    if (@download) {
+        $copied = rsync_files($m->{rsync}, $rsync, @download) && $copied;
+    }
+    if ($m->{web} ne '-') {
+        my %answer = web_files($m->{web}, $web, 'timestamp', @{ $m->{web_files} });
+        my %code   = map { $_ => $answer{$_}[0] } keys %answer;
+
+        # Web pages instead of files are a block, such as a bot check, not a change. Then
+        # pages of CTAN itself cannot be trusted either.
+        my @blocked = grep { $code{$_} eq '200.0' && is_page("$web/$_") } keys %code;
+        @blocked     = () if !grep { !/\.html?$/ } @blocked;
+        $code{$_}    = 'page' for @blocked;
+        $m->{notice} = join '; ', grep { $_ } $m->{notice},
+            @blocked && 'answers with a web page instead of files';
+        my %other = map { $_ => 1 } grep { $_ ne host($m->{web}) } map { host($_->[1]) } values %answer;
+        $m->{notice} = join '; ', grep { $_ } $m->{notice}, map { "redirects to $_" } sort keys %other;
+        for my $path (keys %code) {
+            unlink "$web/$path" if $code{$path} ne '200.0';
+            $found{$path} = 'bad'     if $code{$path} eq '200.63';         # larger than any chosen file
+            $found{$path} = 'missing' if $code{$path} =~ /^(404|410)\./;
+        }
+        $answers = grep { /^(200\.0|200\.63|404\..*|410\..*)$/ } values %code;
+    }
+    delete $found{timestamp};
+
+    my (%seen, %there);
+    for my $path (grep { !$seen{$_}++ } @download, @{ $m->{web_files} }) {
+        for my $file (grep { -f } "$rsync/$path", "$web/$path") {
+            my $md5 = md5($file);
+            if ($md5 eq $master{$path}[3]) { $found{$path} //= 'hash'; next }
+            $found{$path} = 'bad' if $master{$path}[3];
+            $there{$path} = [$file, -s $file, $md5];
+        }
+    }
+    for my $path (grep { $found{$_} eq 'bad' } keys %found) {
+        $found{$path} = 'known'
+            if is_known($m->{name}, $path, $there{$path} ? $there{$path}[2] : $md5{$path});
+    }
+    my ($code, %result) = judge($m, \%found);
+
+    # Details to investigate, with copies of suspicious files.
+    my (%details, @copies);
+    for my $path (grep { $code->{$_} ne 'hash' } keys %$code) {
+        my ($size, $time) = @{ $m->{delta}{$path} // [] };
+        my ($file, $bytes, $md5) = @{ $there{$path} // [] };
+        if ($file && $code->{$path} =~ /^(bad|size|old)$/) {
+            my $copy = evidence_of($m->{name}) . substr $file, length $m->{dir};
+            make_path(dirname($copy));
+            copy($file, $copy) and push @copies, $path;
+        }
+        $details{$path} = describe($size // $bytes, $time, $md5);
+    }
+    $details{$_} = describe(@{ $m->{delta}{$_} }) for keys %{ $result{extra} };
+    remove_tree($web, $rsync);
+    return {
+        %result,
+        details => \%details,
+        copies  => \@copies,
+        answers => $answers,
+        notice  => $m->{notice} // '',
+        copied  => $copied,
+        files   => undef,
+        delta   => undef
+    };
+}
+
+# The version of a mirror, as text for the CSV file.
+sub describe {
+    my %is;
+    @is{qw(size time md5)} = @_;
+    return join ' ', map { $is{$_} ? "$_=$is{$_}" : () } qw(size time md5);
+}
+
+# Differences that were looked at and are harmless. Empty cells match anything, and
+# a * in a path matches any characters.
+my @known;
+
+sub is_known {
+    my ($name, $path, $md5) = @_;
+    if (!@known) {
+        my (undef, $next) = open_csv($KNOWN, qw(path md5 mirror reason));
+        while (my $row = $next && $next->()) {
+            my $pattern = join '.*', map { quotemeta } split /\*/, $row->[0], -1;
+            push @known, [qr/^$pattern$/, @$row[1, 2]];
+        }
+        push @known, [qr/(?!)/, '', ''];
+    }
+    return grep {
+        my ($pattern, $hash, $mirror) = @$_;
+        $path =~ $pattern
+            && ($hash eq ''   || $hash eq ($md5 // ''))
+            && ($mirror eq '' || host($name) eq $mirror)
+    } @known;
+}
+
+# Whether a file starts like a web page.
+sub is_page {
+    open my $fh, '<', $_[0] or return;
+    read $fh, my $start, 512;
+    return $start =~ /^\s*<(!doctype html|html)/i;
+}
+
+# What people download most: installers and the archives of packages.
+sub is_download {
+    return $_[0] =~ m{^systems/texlive/tlnet/install-tl|^install/|\.zip$};
+}
+
+# Files with another size are worth a copy, those that should be up to date first.
+sub resized {
+    my ($m)   = @_;
+    my $delta = $m->{delta} // {};
+    my @files = sort { $master{$a}[1] cmp $master{$b}[1] } grep {
+        my $there = $delta->{$_};
+               $there
+            && $master{$_}
+            && $there->[0] =~ /^\d/
+            && $there->[0] ne $master{$_}[0]
+            && hashable($_)
+            && !$moved{$_}
+    } keys %$delta;
+    return splice @files, 0, $opt{n};
+}
+
+# Turn the differences of a mirror into a new column. Returns path => finding,
+# the column, files the master does not have, and the hours since the last sync.
+sub judge {
+    my ($m, $found) = @_;
+    my $column = $m->{column};
+    my $t      = min grep { defined } map { scalar synced("$m->{dir}/$_/timestamp") } qw(web rsync);
+    my $lag    = defined $t ? max(0, int(($now - $t) / 3600)) : '';
+    my $cut    = strftime('%Y/%m/%d %H:%M:%S', gmtime(min($t // $now, $now) - 3600 * $opt{g}));
+
+    # New files can have old times, but their directory then has a new one.
+    my $recent = sub { $moved{ $_[0] } || $_[1] gt $cut };
+    my $busy   = sub { $moved{ $_[0] } || ($dir{ dirname($_[0]) } // '') gt $cut };
+
+    # Differences in size and time.
+    my (%code, %extra);
+    my $delta = $m->{delta} // {};
+    for my $path (keys %$delta) {
+        my ($size, $time)   = @{ $master{$path} // [] };
+        my ($size2, $time2) = @{ $delta->{$path} // [] };
+        my $is_recent = $recent->($path, $time // $time2);
+        my $late      = $is_recent || $busy->($path);
+        if (!defined $size) { $extra{$path} = $late ? 'late' : 'extra'; next }
+        $code{$path} =
+              !defined $size2       ? ($late ? 'late' : 'missing')
+            : "$size$size2" =~ /->/ ? ($late ? 'late' : $size =~ /^->/ && $size2 =~ /^->/ ? 'bad' : 'link')
+            : $is_recent            ? 'late'
+            : $size eq $size2       ? 'time'
+            : $time2 lt $time       ? ($late ? 'late' : 'old')
+            :                         'size';
+    }
+
+    # Hashes say more than size and time.
+    for my $path (keys %$found) {
+        my $is = $found->{$path};
+
+        # An older version of the file is outdated, not changed.
+        my $there = $delta->{$path};
+        next
+            if $is eq 'bad'
+            && $there
+            && $there->[1] lt $master{$path}[1]
+            && ($code{$path} // '') =~ /^(old|late)$/;
+        $is = 'late'
+            if $is ne 'hash' && $recent->($path, $master{$path}[1]) || $is eq 'missing' && $busy->($path);
+        $code{$path} = $is;
+    }
+    substr($column, $master{$_}[2], 1) = $CELL{ $code{$_} } for keys %code;
+    return \%code, column => $column, extra => \%extra, lag => $lag;
+}
+
+# The result of a mirror for its row. The most serious finding is the status.
+sub summary {
+    my ($m) = @_;
+    my %n = map { my $c = $CELL{$_}; $_ => length $m->{column} =~ s/[^\Q$c\E]+//gr } keys %CELL;
+    $n{$_}++ for values %{ $m->{extra} // {} };
+    my $support = sub { $m->{ $_[0] } eq '-' ? 'no' : $_[1] ? 'ok' : 'failed' };
+    my ($web, $rsync) = ($support->('web', $m->{answers}), $support->('rsync', $m->{listed}));
+    $web = '' if $m->{is_partial};
+    my $lag = $m->{lag} // '';
+    my $failed =
+           $m->{is_partial}
+        || "$web$rsync" =~ /failed/
+        || !$m->{copied}
+        || $web eq 'ok' && $m->{answers} <= @{ $m->{web_files} };
+    my $status =
+          $m->{is_partial}                         ? 'INCOMPLETE'
+        : $n{bad} || $n{size}                      ? 'MODIFIED'
+        : "$web$rsync" !~ /ok/                     ? 'DOWN'
+        : $n{missing}                              ? 'MISSING'
+        : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
+        : $failed                                  ? 'INCOMPLETE'
+        : $n{late}                                 ? 'PENDING'
+        :                                            'OK';
+    my @failed = (
+        $m->{is_partial}                 ? 'stopped before hashing' : (),
+        $rsync eq 'failed'               ? 'rsync failed'           : (),
+        $web eq 'failed'                 ? 'no answer over HTTP(S)' : (),
+        $m->{is_partial} || $m->{copied} ? ()                       : 'not all files could be hashed',
+        $web eq 'ok' && $m->{answers} <= @{ $m->{web_files} } ? 'some web requests failed' : (),
+    );
+    my $modified = $n{bad} + $n{size};
+    my $warning  = join '; ',
+        (
+        $modified                     ? "SECURITY: $modified modified files"        : (),
+        @failed                       ? 'not fully checked: ' . join(', ', @failed) : (),
+        $n{missing}                   ? "$n{missing} files missing"                 : (),
+        $n{old}                       ? "$n{old} old files"                         : (),
+        $lag ne '' && $lag >= $opt{g} ? "$lag hours behind"                         : (),
+        );
+    my $files = grep { $_->[0] =~ /^\d/ } values %master;
+    return {
+        checked      => utc(time),
+        warning      => $warning,
+        verified     => sprintf('%.2f%%', int(1e4 * $n{hash} / max($files, 1)) / 100),
+        status       => $status,
+        web_check    => $web,
+        rsync_check  => $rsync,
+        server_hash  => $rsync ne 'ok' ? 'no' : $m->{checksum} ? 'ok' : 'refused',
+        hours_behind => $lag,
+        listed       => $m->{listed} // 0,
+        hashed       => $n{hash},
+        differences  =>
+            join('; ', map { $n{$_} ? "$n{$_} $_" : () } qw(bad size missing old late time link extra known)),
+        notice => $m->{notice} // '',
+    };
+}
+
+# Read one of our CSV files. Returns the header and a function for the next row.
+sub open_csv {
+    my ($file, @want) = @_;
+    open my $fh, '<', $file or return;
+    my $head = $parser->getline($fh) // [];
+    fail("$file was not written by this version of ctan-check")
+        if grep { ($head->[$_] // '') ne $want[$_] } 0 .. $#want;
+    return $head, sub { return $parser->getline($fh) };
+}
+
+# Columns are strings with one character per file. Cells stay as long as size and
+# time of the file on the master are the same.
+sub read_results {
+    open my $fh, '<', $opt{o} or return;
+    my $head  = $parser->getline($fh);
+    my @at    = grep { $head->[$_] =~ m{://} } 0 .. $#$head;
+    my @names = @$head[@at];
+    $column{$_} = $CELL{''} x @paths for @names;
+
+    # Most files have the same cells as the one before, so set them in blocks.
+    my ($cells, $from, $count) = ('', 0, 0);
+    my $set_block = sub {
+        my @codes = split /,/, $cells, -1;
+        for my $i (grep { $codes[$_] } 0 .. $#codes) {
+            substr($column{ $names[$i] }, $from, $count) = $CELL{ $codes[$i] } x $count;
+        }
+        $count = 0;
+    };
+    while (my $line = <$fh>) {
+
+        # Plain cells follow the number in the column differs. Others need the parser.
+        my ($start, $rest) = $line =~ /^(.*,\d+),([a-z,]*)$/;
+        my $is_plain = defined $rest && $rest =~ tr/,// == $#names;
+        $parser->parse($is_plain ? $start : $line) or fail("cannot read $opt{o}, line $.");
+        my @row = $parser->fields;
+        my ($path, $size, $time, $md5) = @row;
+        my $here = $master{$path};
+        my $same = $here && $here->[0] eq $size && $here->[1] eq $time;
+        $here->[3] = $md5 if $same;
+        next unless $same || $size eq '';
+
+        if ($same && $is_plain) {
+            $set_block->() if $count && ($rest ne $cells || $here->[2] != $from + $count);
+            ($cells, $from) = ($rest, $here->[2]) if !$count;
+            $count++;
+            next;
+        }
+        @row[@at] = split /,/, $rest, -1 if $is_plain;
+        for my $i (grep { $row[$at[$_]] ne '' } 0 .. $#at) {
+            my ($code, $detail) = split / /, $row[$at[$i]], 2;
+            $detail{ $names[$i] }{$path} = $detail if $detail;
+            if ($same) { substr($column{ $names[$i] }, $here->[2], 1) = $CELL{$code} }
+            else       { $extra{$path}{ $names[$i] } = $code }
+        }
+    }
+    $set_block->() if $count;
+    return;
+}
+
+sub write_csv {
+    my ($file, $head, $next) = @_;
+    open my $out, '>', "$file.new" or fail("cannot write $file: $!");
+    $parser->print($out, $head);
+    while (my $row = $next->()) { $parser->print($out, $row) }
+    close $out               or fail("cannot write $file: $!");
+    move("$file.new", $file) or fail("cannot write $file: $!");
+    return;
+}
+
+# Count for each file on how many mirrors it differs, and note the worst finding.
+sub count_differences {
+    my %word = reverse %CELL;
+    my @found;
+    for my $column (values %column) {
+        while ($column =~ /([^ =#])/g) { push @found, [$paths[$-[0]], $word{$1}] }
+    }
+    for my $path (keys %extra) {
+        push @found, map { [$path, $_] } values %{ $extra{$path} };
+    }
+    %differs = ();
+    for (@found) {
+        my ($path, $code) = @$_;
+        my $file    = $differs{$path} //= ['no', 0];
+        my $problem = $PROBLEM{$code} // 'no';
+        $file->[0] = $problem if $problem eq 'SECURITY' || $file->[0] eq 'no';
+        $file->[1]++;
+    }
+    return;
+}
+
+# One row per file on the master, then files that only mirrors have.
+sub write_results {
+    count_differences();
+    my %word  = reverse %CELL;
+    my @names = sort keys %column;
+
+    # Most files have the same cells as the one before. Find those that do not.
+    my $changes = '';
+    for my $column (@column{@names}) {
+        my $at = 0;
+        while ($column =~ /((.)\g2*)/g) { vec($changes, $at, 1) = 1; $at += length $1 }
+    }
+    open my $out, '>', "$opt{o}.new" or fail("cannot write $opt{o}: $!");
+    $parser->print($out, [@FILE, qw(problem differs), @names]);
+
+    # Possible security issues come first.
+    my $write_different = sub {
+        my ($path, @codes) = @_;
+        my ($size, $time, undef, $md5) = @{ $master{$path} // ['', '', '', ''] };
+        $parser->print($out,
+            [$path, $size, $time, $md5, @{ $differs{$path} }, add_details($path, \@names, @codes)]);
+    };
+    my @extras = sort grep { !$master{$_} && %{ $extra{$_} } } keys %extra;
+    for my $path (grep { $differs{$_} && $differs{$_}[0] eq 'SECURITY' } @paths) {
+        $write_different->($path, map { $word{ substr $_, $master{$path}[2], 1 } } @column{@names});
+    }
+    my $cells = '';
+    for my $i (0 .. $#paths) {
+        my $path = $paths[$i];
+        my ($size, $time, undef, $md5) = @{ $master{$path} };
+        if (vec $changes, $i, 1) {
+            $cells = join ',', map { $word{ substr $_, $i, 1 } } @column{@names};
+        }
+        if ($differs{$path}) {
+            $write_different->($path, split /,/, $cells, -1) if $differs{$path}[0] ne 'SECURITY';
+            next;
+        }
+        $parser->combine($path, $size, $time, $md5, '', 0);
+        print {$out} $parser->string =~ s/\n\z//r, ",$cells\n";
+    }
+
+    # Files that only mirrors have.
+    for my $path (@extras) {
+        $write_different->($path, map { $extra{$path}{$_} // '' } @names);
+    }
+    close $out                   or fail("cannot write $opt{o}: $!");
+    move("$opt{o}.new", $opt{o}) or fail("cannot write $opt{o}: $!");
+    return;
+}
+
+# Cells of one file, with size, time and MD5 where it differs.
+sub add_details {
+    my ($path, $names, @codes) = @_;
+    for my $i (grep { $codes[$_] !~ /^(ok|hash)?$/ } 0 .. $#codes) {
+        my $detail = $detail{ $names->[$i] }{$path};
+        $codes[$i] .= " $detail" if $detail;
+    }
+    return @codes;
+}
+
+# Note what changed on the master since it was listed.
+sub find_moved {
+    my %before = map { $_ => "@{ $master{$_} }[0, 1]" } @paths;
+    my %now;
+    my $done = list(
+        $MASTER,
+        sub {
+            my ($path, $size, $time, $type) = @_;
+            $now{$path} = 1 if $type ne 'd' && (delete $before{$path} // '') ne "$size $time";
+        }
+    );
+    if (!$done) { note('cannot list the master again, recent changes may show up as differences'); return }
+    $moved{$_} = 1 for keys %before, keys %now;
+    return;
+}
+
+sub check_mirrors {
+    my (@todo) = @_;
+    my $id = 0;
+    make_path($_->{dir} = "$tmp/" . $id++) for @todo;
+    read_master();
+    read_results();
+    parallel(
+        'listing',
+        \&compare,
+        sub {
+            my ($m) = @_;
+            $m->{column} = old_column($m);
+            return 'no rsync'          if $m->{rsync} eq '-';
+            return 'cannot list files' if !$m->{listed};
+            save_later(without_hashes($m));
+            return "$m->{listed} files, " .
+                keys(%{ $m->{delta} })
+                . ' differ, '
+                . ($m->{checksum} ? 'hashes on the server' : 'refuses to hash');
+        },
+        @todo
+    );
+    save(splice @unsaved) if @unsaved;
+
+    # Hash files on the master only if a mirror needs them and they are new.
+    my $want = '';
+    parallel(
+        'choosing files for',
+        \&choose,
+        sub {
+            my ($m) = @_;
+            $want |= $m->{files} //= '';
+            vec($want, $master{$_}[2], 1) = 1 for @{ $m->{web_files} //= [] };
+            return;
+        },
+        @todo
+    );
+    my @want = grep { $master{$_}[3] eq '' } @paths[grep { vec $want, $_, 1 } 0 .. $#paths];
+    my ($ok) = checksums(
+        $MASTER,
+        sub {
+            my %md5 = @_;
+            $master{$_}[3] = $md5{$_} for grep { $master{$_} } keys %md5;
+            $is_changed = 1;
+            save() if time - $saved >= $SAVE;
+        },
+        @want
+    );
+    save() if @want;
+    $ok or fail("cannot hash files on $MASTER");
+    find_moved();
+    $master{$_} and $master{$_}[3] = '' for keys %moved;
+
+    parallel(
+        'hashing',
+        \&check_content,
+        sub {
+            my ($m) = @_;
+            my $row = summary($m);
+            save_later($m);
+            report($m) if $row->{status} eq 'MODIFIED';
+            return join ' ', grep { $_ } $row->{status}, "($row->{hashed} files hashed)", $row->{differences},
+                $row->{warning} && "- $row->{warning}";
+        },
+        @todo
+    );
+    forgive_recent(@todo);
+    save(splice @unsaved);
+    return;
+}
+
+# Name modified files as soon as they are found.
+sub report {
+    my ($m) = @_;
+    my $at = evidence_of($m->{name});
+    my @bad;
+    while ($m->{column} =~ /[bs]/g) { push @bad, $paths[$-[0]] }
+    note(red("SECURITY: " . host($m->{name}) . " serves a modified $_")) for @bad[0 .. min(9, $#bad)];
+    note(red('SECURITY: and ' . (@bad - 10) . ' more')) if @bad > 10;
+    note("copies are in $at and $evidence/master")      if -d $at;
+    return;
+}
+
+# Do not blame mirrors for files that changed on the master during the check.
+sub forgive_recent {
+    my (@mirrors) = @_;
+    my %is_unsaved = map { $_->{name} => $_ } @unsaved;
+    find_moved();
+    my @at = map { $_->[2] } known(keys %moved);
+    for my $m (@mirrors) {
+        my $saved = $is_unsaved{ $m->{name} } // $m;
+        next if $saved->{column} !~ /[bsmo]/;
+        substr($saved->{column}, $_, 1) =~ s/[bsmo]/$CELL{late}/ for @at;
+        push @unsaved, $saved if !$is_unsaved{ $m->{name} };
+    }
+    return;
+}
+
+# List the master, and check that its TeX Live digest is signed.
+sub read_master {
+    note('listing ' . host($MASTER));
+    my $ref = "$tmp/master";
+    rsync_files($MASTER, $ref, 'timestamp', $TLPDB, "$TLPDB.asc") or fail("cannot read from $MASTER");
+    fail('master has a bad TeX Live signature')
+        unless signed("$ref/$TLPDB") || get_key() && signed("$ref/$TLPDB");
+    $now = synced("$ref/timestamp") // fail('master has no valid timestamp');
+    list(
+        $MASTER,
+        sub {
+            my ($path, $size, $time, $type) = @_;
+            if   ($type eq 'd') { $dir{$path}    = $time }
+            else                { $master{$path} = [$size, $time, undef, ''] }
+        }
+    ) or fail("cannot list $MASTER");
+    @paths = sort keys %master;
+    $master{ $paths[$_] }[2] = $_ for 0 .. $#paths;
+    note(@paths . ' files and links on the master');
+    return;
+}
+
+# Start from older results. With a listing, all other files are at least ok.
+sub old_column {
+    my ($m) = @_;
+    my $old = $opt{f} ? '' : $column{ $m->{name} } // '';
+    $old .= $CELL{''} x (@paths - length $old);
+    my $column = $m->{listed} ? $old =~ tr/#b/=/cr : $old =~ tr/#bm/ /cr;
+    substr($column, $_->[2], 1) = $CELL{ok} for known(keys %{ $m->{delta} // {} });
+    return $column;
+}
+
+# The result after listing, to have something if the run is stopped.
+sub without_hashes {
+    my ($m) = @_;
+    my (undef, %result) = judge($m, {});
+    my %details = map { $_ => describe(@{ $m->{delta}{$_} }) } grep { $m->{delta}{$_} } keys %{ $m->{delta} };
+    return { %$m, %result, details => \%details, is_partial => 1 };
+}
+
+# Save from time to time, as a run can take hours.
+sub save_later {
+    my ($m) = @_;
+    push @unsaved, $m;
+    if (time - $saved >= $SAVE) { save(splice @unsaved); return }
+
+    # Show the result at once. It only counts as checked when the cells are saved.
+    $mirror{ $m->{name} } = { %{ $mirror{ $m->{name} } }, %{ summary($m) }, checked => '' };
+    write_mirrors();
+    return;
+}
+
+sub evidence_of {
+    return "$evidence/" . $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr;
+}
+
+# Remove copies of files that are fine by now, and of mirrors no longer known.
+sub tidy_evidence {
+    my %name = map { evidence_of($_) => $_ } keys %column;
+    my %needed;
+    for my $dir (grep { -d && !m{/master$} } glob "\Q$evidence\E/*") {
+        my $name = $name{$dir};
+        find(
+            {
+                no_chdir => 1,
+                wanted   => sub {
+                    return if !-f;
+                    my ($path) = substr($_, length $dir) =~ m{^/(?:web|rsync)/(.*)};
+                    my $here = $path && $master{$path};
+                    if ($name && $here && substr($column{$name}, $here->[2], 1) =~ /[bso]/) {
+                        $needed{$path} = 1;
+                    }
+                    else { unlink }
+                }
+            },
+            $dir
+        );
+    }
+    find(
+        {
+            no_chdir => 1,
+            wanted   => sub { -f && !$needed{ substr $_, length "$evidence/master/" } && unlink }
+        },
+        "$evidence/master"
+    ) if -d "$evidence/master";
+    finddepth({ no_chdir => 1, wanted => sub { -d && rmdir } }, $evidence);
+    return;
+}
+
+# Add mirrors to the results and write both files.
+sub save {
+    my (@done) = @_;
+    $is_saving = 1;
+
+    for my $m (@done) {
+        my $name = $m->{name};
+        $column{$name} = $m->{column};
+        delete $_->{$name} for values %extra;
+        $extra{$_}{$name}  = $m->{extra}{$_} for keys %{ $m->{extra} // {} };
+        $mirror{$name}     = { %{ $mirror{$name} }, %{ summary($m) } };
+        $detail{$name}{$_} = $m->{details}{$_} for keys %{ $m->{details} // {} };
+
+        # Forget details of files that are fine by now.
+        my $details = $detail{$name};
+        delete @$details{
+            grep { $master{$_} && substr($m->{column}, $master{$_}[2], 1) =~ /[ =#]/ }
+                keys %$details
+        };
+    }
+
+    # Keep the version of the master next to the copies from mirrors.
+    my %copied = map { $_ => 1 } map { @{ $_->{copies} // [] } } @done;
+    if (%copied) {
+        make_path($evidence);
+        rsync_files($MASTER, "$evidence/master", grep { $master{$_} } keys %copied);
+        unlink "$evidence/master.files";
+    }
+    tidy_evidence() if -d $evidence;
+    note("saving $opt{o}");
+    write_results();
+    write_mirrors();
+    $saved      = time;
+    $is_changed = 0;
+    $is_saving  = 0;
+    exit 2 if $is_stopped;
+    return;
+}
+
+make_path($CACHE);
+read_mirrors();
+update_mirrors() if $opt{u} || $opt{a} || !%mirror;
+exit 0           if !$opt{a} && !@ARGV;
+
+# Skip mirrors with a recent result.
+my @mirrors = select_mirrors();
+my $since   = utc(time - 86400 * $opt{d});
+my ($head)  = open_csv($opt{o}, @FILE);
+my %known   = map { $_ => 1 } @{ $head // [] };
+my @todo    = grep {
+    my $last = $mirror{ $_->{name} };
+    $opt{f}
+        || !$opt{d}
+        || !$known{ $_->{name} }
+        || !$last->{checked}
+        || $last->{checked} lt $since
+        || $last->{status} =~ /^(DOWN|INCOMPLETE)$/
+} @mirrors;
+check_mirrors(@todo) if @todo;
+
+# Name the files to look at first.
+my @modified = grep { $mirror{ $_->{name} }{status} eq 'MODIFIED' } @mirrors;
+say {*STDERR} red('POSSIBLE SECURITY ISSUES') if @modified;
+note(red("$_->{name}: $mirror{ $_->{name} }{warning}")) for @modified;
+my @look =
+    sort { $differs{$b}[1] <=> $differs{$a}[1] || $a cmp $b }
+    grep { $differs{$_}[0] eq 'SECURITY' } keys %differs;
+note(red("SECURITY: $_ is modified on $differs{$_}[1] mirrors")) for splice @look, 0, 20;
+note('and ' . @look . ' more') if @look;
+
+# Report the selected mirrors.
+my %count;
+for my $name (sort { "$mirror{$a}{status} $a" cmp "$mirror{$b}{status} $b" } map { $_->{name} } @mirrors) {
+    my %row = %{ $mirror{$name} };
+    $row{hours_behind} = '?' if $row{hours_behind} eq '';
+    say join "\t", @row{qw(status hours_behind listed hashed)}, $name, @row{qw(differences checked)};
+    $count{ $row{status} }++;
+}
+note("warning: $_: $mirror{$_}{warning}")
+    for grep { $mirror{$_}{warning} && $mirror{$_}{status} ne 'MODIFIED' } map { $_->{name} } @mirrors;
+say {*STDERR} red('No modified files found') if !@modified;
+say {*STDERR} join ', ',     map { "$count{$_} $_" } sort keys %count;
+say {*STDERR} scalar(@todo), ' mirrors checked, ', @mirrors - @todo, " reused, see $opt{o} and $MIRRORS";
+exit($count{MODIFIED} ? 1 : 0);
+
+__END__
+
+=head1 NAME
+
+ctan-check - check that CTAN mirrors serve unmodified files
+
+=head1 SYNOPSIS
+
+ctan-check [options] -a | mirror-url ...
+
+ctan-check -u
+
+=head1 DESCRIPTION
+
+Compares size and time of all files with the CTAN master on mirrors with rsync.
+Servers that allow it then hash all their files themselves. From other mirrors,
+every run downloads some files that were not verified before.
+
+A mirror is given as a URL from F<mirrors.csv>, or as C<web-url[,rsync-url]>. New
+ones are added to that file.
+
+Results are kept in the CSV file, so only old or failed ones are fetched again.
+
+=head1 OPTIONS
+
+=over 4
+
+=item B<-a>
+
+Update F<mirrors.csv> from CTAN and check all mirrors in it, official or not.
+
+=item B<-u>
+
+Only update F<mirrors.csv> from CTAN.
+
+=item B<-o> I<file>
+
+CSV file to write, default F<ctan-check.csv> next to the script.
+
+=item B<-d> I<days>
+
+Reuse results younger than this, default 5. With 0, check again.
+
+=item B<-f>
+
+Hash all files again, also those that were verified before.
+
+=item B<-b> I<gigabytes>
+
+Stop after this much per mirror and go on in the next run. The default 0 hashes
+everything at once.
+
+=item B<-n> I<files>
+
+Files to download from a mirror that does not hash files itself, default 1000. They
+come over rsync in one connection, or over HTTP(S) if there is no rsync.
+
+=item B<-w> I<files>
+
+Files to also download over HTTP(S) from mirrors with rsync, default 20.
+Half of the downloads are archives and installers, as most people download those.
+
+=item B<-s> I<bytes>
+
+Largest file to download, default 50000000.
+
+=item B<-g> I<hours>
+
+Grace period for recent updates, default 24.
+
+=item B<-j> I<jobs>
+
+Mirrors checked at the same time, default 12.
+
+=item B<-h>
+
+Show this help.
+
+=back
+
+=head1 OUTPUT
+
+Prints one line per mirror: status, hours behind, files listed, files hashed,
+mirror, differences, time of the check. The status is one of
+
+    OK          no unexplained difference
+    PENDING     differs only in recently updated files
+    OUTDATED    last sync is too old, or old versions of some files
+    MISSING     lacks files it should have
+    INCOMPLETE  some requests failed
+    DOWN        nothing could be fetched
+    MODIFIED    content differs and no recent update explains it
+
+Progress is shown on standard error.
+
+F<ctan-check.csv> has one row per file and one column per mirror:
+
+    ok       same size and time       old      older version
+    hash     same MD5                 missing  not on the mirror
+    late     recently updated         extra    not on the master
+    time     only the time differs    link     link on one side only
+    size     different size           (empty)  not checked
+    bad      different content        known    looked at and harmless
+
+If a file differs, size, time and MD5 on the mirror follow where they are known,
+as in C<old size=6 time=2026/10/15 12:00:00>. The column C<differs> counts these
+mirrors, and C<problem> is the worst finding:
+
+    SECURITY  size or bad, these rows come first
+    check     old, missing, extra, time or known
+    no        late or link
+
+F<mirrors.csv> has one row per mirror: its addresses, whether it is C<official>,
+which means listed by CTAN, the protocols, and the result of the last check,
+also whether web, rsync and hashing on the server worked. C<warning> starts with
+C<SECURITY> if files are modified, and says so if a check was not complete. These
+rows come first. C<verified> is the share of files with a matching hash. C<notice> has messages
+of the server about moved paths or rules, and redirects to other servers. Rows can
+be added by hand.
+
+F<ctan-check.evidence> has copies of files that differ, one directory per mirror
+and one for the master. Copies of files that are fine by now are removed.
+
+F<known.csv> lists differences that were looked at and are harmless, with the
+columns C<path>, C<md5>, C<mirror> and C<reason>. An empty C<md5> or C<mirror>
+matches any, and a C<*> in the path matches any characters.
+
+=head1 EXIT STATUS
+
+0 if there are no modified files other than known ones, 1 if there are some, 2 if
+the check failed or was stopped.
+
+=head1 ENVIRONMENT
+
+=over 4
+
+=item CTAN_MASTER
+
+rsync URL to compare with.
+
+=item CTAN_MIRRORS
+
+Mirror list, default F<mirrors.csv> next to the script.
+
+=item CTAN_KNOWN
+
+Known differences, default F<known.csv> next to the script.
+
+=item CTAN_CACHE
+
+Directory for the TeX Live key, default F<~/.cache/ctan-check>.
+
+=item CTAN_SAVE
+
+Seconds between saving results, default 600.
+
+=item CTAN_RATE
+
+Request rate per mirror for curl, default C<1/s>.
+
+=back
+
+=cut

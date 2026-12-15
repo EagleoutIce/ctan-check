@@ -1,0 +1,10 @@
+severity = 4
+
+# The script has no package, and constants are easier to read in strings.
+[-Modules::RequireExplicitPackage]
+[-Subroutines::RequireArgUnpacking]
+[-InputOutput::RequireBriefOpen]
+
+# Both are set once for the whole script and its children.
+[Variables::RequireLocalizedPunctuationVars]
+allow = %ENV %SIG

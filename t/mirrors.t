@@ -1,0 +1,395 @@
+#!/usr/bin/env perl
+# Run ctan-check against faulty mirrors on localhost. Fetches only the TeX Live key.
+use v5.26;
+use warnings;
+use Cwd            qw(abs_path);
+use File::Basename qw(dirname);
+use File::Path     qw(make_path);
+use File::Temp     qw(tempdir);
+use HTTP::Daemon;
+use POSIX ();
+use Test::More;
+use Time::HiRes qw(sleep);
+use Text::CSV   ();
+
+my $root  = abs_path(dirname(__FILE__) . '/..');
+my $tmp   = tempdir(CLEANUP => 1);
+my $www   = "$tmp/www";
+my $tlpkg = 'systems/texlive/tlnet/tlpkg';
+my $now   = time;
+my $day   = 86_400;
+
+sub spew {
+    my ($file, $text, $age) = @_;
+    make_path(dirname("$www/$file"));
+    open my $fh, '>', "$www/$file" or die "$file: $!";
+    print {$fh} $text;
+    close $fh or die "$file: $!";
+    utime $now - $age, $now - $age, "$www/$file" if defined $age;
+    return;
+}
+
+# Pretend that a directory was not changed.
+sub settle {
+    return utime $now - 30 * $day, $now - 30 * $day, map { "$www/$_" } @_;
+}
+
+sub timestamp { return POSIX::strftime("%Y-%m-%d-%H-%M\n", gmtime $now - $_[0]) }
+
+# Master
+spew('master/a b/ü+#%,.txt', "some text\n",          30 * $day);
+spew('master/c/old.sty',     "content of old.sty\n", 30 * $day);
+spew('master/c/two.sty',     "content of two.sty\n", 30 * $day);
+spew('master/c/new.sty',     "content of new.sty\n", $day / 8);
+spew('master/timestamp',     timestamp(0));
+spew('master/CTAN.sites',    <<'SITES', 30 * $day);
+   URL: http://one.example/ctan/
+   URL: https://one.example/ctan/
+   URL: rsync://one.example/ctan/
+SITES
+make_path("$www/master/$tlpkg");
+system "cp $root/t/fixtures/* $www/master/$tlpkg/";
+symlink 'old.sty', "$www/master/c/link.sty" or die $!;
+settle('master', map { "master/$_" } 'a b', 'c');
+
+# Mirrors
+my @mirrors = qw(good tampered hidden huge link extra fresh stale late missing older touched nostamp future);
+system 'cp', '-a', "$www/master", "$www/$_" for @mirrors;
+spew('tampered/c/old.sty', "evil\n");
+spew('hidden/c/old.sty',   "CONTENT of old.sty\n", 30 * $day);
+spew('huge/c/old.sty',     'x' x 5_000_000);
+unlink "$www/link/c/link.sty";
+symlink 'two.sty', "$www/link/c/link.sty" or die $!;
+spew('extra/c/more.sty', "more\n", 40 * $day);
+spew('fresh/c/more.sty', "more\n");
+spew('stale/timestamp',  timestamp(5 * $day));
+spew('stale/c/new.sty',  "older\n");
+spew('late/timestamp',   timestamp($day / 12));
+unlink "$www/late/c/new.sty", "$www/missing/c/two.sty", "$www/nostamp/timestamp";
+spew('older/c/two.sty',   "older\n",              60 * $day);
+spew('touched/c/two.sty', "content of two.sty\n", 20 * $day);
+spew('nostamp/c/two.sty', "bad\n");
+spew('future/timestamp',  timestamp(-700 * $day));
+spew('future/c/two.sty',  "bad\n");
+settle(map { "$_/c" } @mirrors);
+
+# Servers
+open my $motd, '>', "$tmp/motd" or die $!;
+print {$motd} "Welcome\n\nThe module pub was moved to ctan.\n";
+close $motd or die $!;
+my $http = HTTP::Daemon->new(LocalAddr => '127.0.0.1', Listen => 50) or die "no web server: $!";
+my $port = 20_000 + int rand 10_000;
+open my $conf, '>', "$tmp/rsyncd.conf" or die $!;
+print {$conf} "use chroot = no\nmotd file = $tmp/motd\n[ctan]\npath = $www\n"
+    . "[refuse]\npath = $www\nrefuse options = checksum\n";
+close $conf or die $!;
+
+sub background {
+    my ($work) = @_;
+    my $pid = fork // die "cannot fork: $!";
+    return $pid if $pid;
+    $work->();
+    return POSIX::_exit(0);
+}
+my @servers = (
+    background(
+        sub {
+            local $SIG{CHLD} = 'IGNORE';
+            while (my $client = $http->accept) {
+                next if background_child($client);
+            }
+        }
+    ),
+    background(
+        sub {
+            exec qw(rsync --daemon --no-detach --address=127.0.0.1), "--port=$port",
+                "--config=$tmp/rsyncd.conf";
+        }
+    ),
+);
+my $main = $$;
+END { kill TERM => @servers if @servers && $$ == $main }
+
+sub background_child {
+    my ($client) = @_;
+    return background(
+        sub {
+            while (my $request = $client->get_request) {
+                my $path = $request->uri->path =~ s/%([0-9A-F]{2})/chr hex $1/ger;
+                if ($path =~ m{^/blocked/}) {
+                    $client->send_response(
+                        HTTP::Response->new(
+                            200, 'OK',
+                            ['Content-Type' => 'text/html'],
+                            "<!doctype html><html>Are you a bot?</html>\n"
+                        )
+                    );
+                    next;
+                }
+                if ($path =~ s{^/moved/}{}) {
+                    $client->send_redirect('http://localhost:' . $http->sockport . "/good/$path");
+                    next;
+                }
+                -f "$www$path" ? $client->send_file_response("$www$path") : $client->send_error(404);
+            }
+        }
+    );
+}
+
+my $web   = 'http://127.0.0.1:' . $http->sockport;
+my $rsync = "rsync://127.0.0.1:$port/ctan";
+my $ready;
+for (1 .. 50) {
+    last if $ready = !system "rsync '$rsync/' >/dev/null 2>&1";
+    sleep 0.1;
+}
+$ready or BAIL_OUT('cannot start rsync');
+
+local $ENV{CTAN_MASTER}  = "$rsync/master";
+local $ENV{CTAN_MIRRORS} = "$tmp/mirrors.csv";
+local $ENV{CTAN_CACHE}   = "$tmp/cache";
+local $ENV{CTAN_RATE}    = '50/s';
+local $ENV{CTAN_SAVE}    = 0;
+
+# Returns the exit code and mirror => "status differences".
+sub check {
+    my ($csv, @args) = @_;
+    local $ENV{CTAN_MIRRORS} = "$tmp/$csv.mirrors.csv";
+    local $ENV{CTAN_KNOWN}   = "$tmp/known.csv";
+    open my $fh, '-|', $^X, "$root/ctan-check", qw(-n 50 -w 50 -o), "$tmp/$csv.csv", @args or die $!;
+    my %got;
+    while (<$fh>) {
+        my ($status, undef, undef, undef, $mirror, $text) = split /\t/;
+        $got{ $mirror =~ s{.*/}{}r } = $text ? "$status $text" : $status;
+    }
+    close $fh;
+    return $? >> 8, \%got;
+}
+
+sub read_csv { return Text::CSV::csv(in => "$tmp/$_[0].csv", headers => 'auto', decode_utf8 => 0) }
+
+my $columns = 'web,rsync,official,protocols,checked,status,web_check,rsync_check,server_hash,'
+    . 'hours_behind,listed,hashed,differences';
+
+sub write_list {
+    my ($name, @rows) = @_;
+    open my $fh, '>', "$tmp/$name.csv" or die $!;
+    print {$fh} "$_\n" for $columns, map { $_ . ',' x 9 } @rows;
+    close $fh or die $!;
+    return;
+}
+
+sub official {
+    return { map { ($_->{web} || $_->{rsync}) =~ s{.*//}{}r => "$_->{official} $_->{protocols}" }
+            @{ read_csv('mirrors') } };
+}
+
+write_list('mirrors', 'https://gone.example/ctan,,yes,https', 'https://other.example/ctan,,no,https');
+is system($^X, "$root/ctan-check", '-u'), 0, 'update the mirror list';
+my $want = {
+    'one.example/ctan'   => 'yes https+http+rsync',
+    'gone.example/ctan'  => 'no https',
+    'other.example/ctan' => 'no https',
+};
+is_deeply official(), $want, 'mirror list is current';
+{
+    local $ENV{CTAN_MASTER} = 'rsync://127.0.0.1:1/none';
+    is system($^X, "$root/ctan-check", '-u'), 0, 'CTAN cannot be reached';
+    is_deeply official(), $want, 'old mirror list is kept';
+}
+
+my $down = 'http://127.0.0.1:1/down,rsync://127.0.0.1:1/down';
+is_deeply [check('both', $down, map { "$web/$_,$rsync/$_" } @mirrors)],
+    [
+    1,
+    {
+        down     => 'DOWN',
+        extra    => 'OK 1 extra',
+        fresh    => 'PENDING 1 late',
+        future   => 'MODIFIED 1 bad',
+        good     => 'OK',
+        hidden   => 'MODIFIED 1 bad',
+        huge     => 'MODIFIED 1 bad',
+        late     => 'PENDING 1 late',
+        link     => 'MODIFIED 1 bad',
+        missing  => 'MISSING 1 missing',
+        nostamp  => 'MODIFIED 1 bad',
+        older    => 'OUTDATED 1 old',
+        stale    => 'OUTDATED 1 late',
+        tampered => 'MODIFIED 1 bad',
+        touched  => 'OK',
+    }
+    ],
+    'web and rsync';
+
+is_deeply [check('web', map { "$web/$_" } qw(good tampered huge missing))],
+    [
+    1,
+    {
+        good     => 'OK',
+        huge     => 'MODIFIED 1 bad',
+        missing  => 'MISSING 1 missing',
+        tampered => 'MODIFIED 1 bad',
+    }
+    ],
+    'web only';
+
+is_deeply [check('rsync', "$rsync/good")], [0, { good => 'OK' }], 'rsync only';
+
+# Differences that were looked at do not count, but only with the same content.
+open my $known, '>', "$tmp/known.csv" or die $!;
+print {$known} "path,md5,mirror,reason\nc/old.*,13eba78caf4e7472a0c239d31fc07970,,case\n";
+close $known or die $!;
+is_deeply [check('accepted', map { "$rsync/$_" } qw(hidden tampered))],
+    [1, { hidden => 'OK 1 known', tampered => 'MODIFIED 1 bad' }], 'known differences';
+unlink "$tmp/known.csv";
+is read_csv('rsync.mirrors')->[-1]{notice}, 'The module pub was moved to ctan.', 'message of the server';
+
+# Without rsync, every run downloads other files until all are verified.
+for my $want (3, 6, 7) {
+    check('more', qw(-d 0 -n 3), "$web/good");
+    my ($good) = grep { $_->{web} =~ /good$/ } @{ read_csv('more.mirrors') };
+    is $good->{hashed}, $want, "$want files verified over HTTP";
+}
+check('blocked', "$web/blocked");
+my ($blocked) = grep { $_->{web} =~ /blocked$/ } @{ read_csv('blocked.mirrors') };
+is_deeply [@{$blocked}{qw(status notice)}], ['DOWN', 'answers with a web page instead of files'],
+    'bot checks are no changes';
+check('moved', "$web/moved");
+my ($moved) = grep { $_->{web} =~ /moved$/ } @{ read_csv('moved.mirrors') };
+is $moved->{notice}, 'redirects to localhost:' . $http->sockport, 'redirects are noted';
+my $refuse = $rsync =~ s{ctan$}{refuse}r;
+is_deeply [check('refuse', map { "$refuse/$_" } qw(good hidden))],
+    [1, { good => 'OK', hidden => 'MODIFIED 1 bad' }], 'server refuses to hash';
+is_deeply [map { $_->{server_hash} } grep { $_->{rsync} =~ /refuse/ } @{ read_csv('refuse.mirrors') }],
+    [qw(refused refused)],
+    'refusal is noted';
+
+# All mirrors, also those that CTAN does not list. There is no host one.example.
+write_list('all.mirrors', "$web/good,$rsync/good,no,http+rsync");
+is_deeply [check('all', '-a')], [0, { good => 'OK', ctan => 'DOWN' }], 'all mirrors';
+is_deeply [sort map { $_->{official} } @{ read_csv('all.mirrors') }], [qw(no yes)],
+    'an unofficial mirror stays in the list';
+
+# Only changed files are hashed again, unless asked to.
+is_deeply [check('again', "$rsync/touched")], [0, { touched => 'OK' }], 'hash all files';
+spew('touched/c/old.sty', "CONTENT of old.sty\n", 30 * $day);
+settle('touched/c');
+is_deeply [check('again', '-d', 0, "$rsync/touched")], [0, { touched => 'OK' }], 'keep hashes';
+is_deeply [check('again', '-f', "$rsync/touched")], [1, { touched => 'MODIFIED 1 bad' }], 'hash again';
+ok -s glob("$tmp/again.evidence/*_touched/*/c/old.sty"), 'copy of a modified file';
+system 'cp', '-p', "$www/master/c/old.sty", "$www/touched/c/old.sty";
+is_deeply [check('again', '-d', 0, "$rsync/touched")], [0, { touched => 'OK' }], 'fixed on the mirror';
+ok !-e "$tmp/again.evidence", 'copies are removed when the file is fine';
+my ($fixed) = grep { $_->{path} eq 'c/old.sty' } @{ read_csv('again') };
+is $fixed->{"$web/touched"} // $fixed->{"$rsync/touched"}, 'hash', 'no details left';
+
+# The mirror is broken now, but the last result is still recent.
+unlink "$www/good/c/two.sty";
+settle('good/c');
+{
+    local $ENV{CTAN_MASTER} = 'rsync://127.0.0.1:1/none';
+    is_deeply [check('rsync', "$rsync/good")], [0, { good => 'OK' }], 'reuse results without requests';
+}
+is_deeply [check('rsync', '-d', 0, "$rsync/good")], [0, { good => 'MISSING 1 missing' }], 'check again';
+
+# Cells of other mirrors stay, except for files that changed on the master.
+for (qw(master good)) {
+    spew("$_/c/two.sty", "content of two.sty\n", 30 * $day);
+    spew("$_/c/old.sty", "third, version\n",     $day / 12);
+    settle("$_/c");
+}
+is_deeply [check('both', '-d', 0, "$web/good,$rsync/good")], [0, { good => 'OK' }], 'check one mirror again';
+
+my $rows = read_csv('both');
+my %cell;
+for my $row (@$rows) {
+    $cell{ $row->{path} }{s{.*/}{}r} = $row->{$_} for keys %$row;
+}
+is scalar @$rows,               9,      'rows';
+is scalar keys %{ $rows->[0] }, 6 + 15, 'columns';
+for (
+    ['a b/ü+#%,.txt', good     => 'hash'],
+    ['a b/ü+#%,.txt', older    => 'hash'],
+    ['c/link.sty',    good     => 'ok'],
+    ['c/link.sty',    link     => 'bad'],
+    ['c/more.sty',    extra    => 'extra'],
+    ['c/more.sty',    good     => ''],
+    ['c/two.sty',     missing  => 'missing'],
+    ['c/two.sty',     down     => ''],
+    ['c/old.sty',     good     => 'hash'],
+    ['c/old.sty',     tampered => ''],
+    )
+{
+    my ($path, $mirror, $want) = @$_;
+    is $cell{$path}{$mirror} =~ s/ .*//r, $want, "$path on $mirror";
+}
+
+my %status = map { $_->{web} =~ s{.*/}{}r => $_ } @{ read_csv('both.mirrors') };
+is_deeply [@{ $status{good} }{qw(official protocols web_check rsync_check server_hash)}],
+    [qw(no http+rsync ok ok ok)], 'protocols of a good mirror';
+is_deeply [@{ $status{down} }{qw(web_check rsync_check)}], [qw(failed failed)],
+    'protocols of a mirror that is down';
+
+# Warnings
+is $rows->[0]{problem}, 'SECURITY', 'modified files come first';
+my $first = read_csv('both.mirrors')->[0];
+like $first->{warning},      qr/^SECURITY: 1 modified files/,                 'modified mirrors come first';
+like $status{down}{warning}, qr/^not fully checked: rsync failed, no answer/, 'failures give a warning';
+is_deeply [@{ $status{good} }{qw(warning verified)}], ['', '100.00%'], 'no warning for a good mirror';
+
+# Details of differences
+like $cell{'c/two.sty'}{older}, qr{^old size=6 time=\d{4}/\d\d/\d\d [\d:]{8} md5=[0-9a-f]{32}$}, 'older file';
+like $cell{'c/two.sty'}{future}, qr{^bad size=4 .*md5=}, 'modified file';
+like $cell{'c/more.sty'}{fresh}, qr{^late size=5 },      'recent file';
+my %row = map { $_->{path} => $_ } @$rows;
+is_deeply [@{ $row{'c/two.sty'} }{qw(problem differs)}],  ['SECURITY', 4], 'file with problems';
+is_deeply [@{ $row{'CTAN.sites'} }{qw(problem differs)}], ['',         0], 'file without problems';
+is -s glob("$tmp/both.evidence/*_future/*/c/two.sty"), 4, 'copy from the mirror';
+ok -s "$tmp/both.evidence/master/c/two.sty", 'copy from the master';
+
+# Stop during the slow web requests. The listing must be saved by then.
+{
+    local $ENV{CTAN_RATE}    = '1/s';
+    local $ENV{CTAN_SAVE}    = 600;
+    local $ENV{CTAN_MIRRORS} = "$tmp/stop.mirrors.csv";
+    my $pid = background(
+        sub {
+            exec $^X, "$root/ctan-check", qw(-n 50 -w 50 -o), "$tmp/stop.csv", "$web/older,$rsync/older",
+                "$rsync/good";
+        }
+    );
+    for (1 .. 100) {
+        last
+            if -s "$tmp/stop.mirrors.csv" && grep { $_->{rsync} =~ /good$/ && $_->{status} }
+            @{ read_csv('stop.mirrors') };
+        sleep 0.1;
+    }
+    sleep 2.5;
+    kill TERM => $pid;
+    waitpid $pid, 0;
+    is $? >> 8, 2, 'exit code when stopped';
+    my %stopped = map { $_->{rsync} =~ s{.*/}{}r => $_ } @{ read_csv('stop.mirrors') };
+    is_deeply [@{ $stopped{older} }{qw(status listed differences)}], ['INCOMPLETE', 8, '1 old; 1 late'],
+        'listing is saved';
+    is $stopped{good}{status}, 'OK', 'finished mirror is saved';
+    my %saved = map { $_->{path} => $_ } @{ read_csv('stop') };
+    like $saved{'c/two.sty'}{"$web/older"}, qr/^old size=6/,    'differences are saved';
+    like $saved{'c/old.sty'}{md5},          qr/^[0-9a-f]{32}$/, 'hashes of the master are saved';
+}
+
+# Columns of mirrors that are gone from the list stay, and old files can be read.
+{
+    my $old = read_csv('both');
+    open my $fh, '>', "$tmp/old.csv" or die $!;
+    print {$fh} "path,size,modified,md5,$web/good\n";
+    for (grep { $_->{size} =~ /^\d/ } @$old) {
+        my $path = qq("$_->{path}");
+        print {$fh} join(',', $path, @$_{qw(size modified md5)}, 'hash'), "\n";
+    }
+    close $fh or die $!;
+}
+is_deeply [check('old', '-d', 0, "$web/good,$rsync/good")], [0, { good => 'OK' }],
+    'file from an older version';
+
+done_testing;
