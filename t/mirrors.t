@@ -348,7 +348,8 @@ is_deeply [@{ $row{'CTAN.sites'} }{qw(problem differs)}], ['',         0], 'file
 is -s glob("$tmp/both.evidence/*_future/*/c/two.sty"), 4, 'copy from the mirror';
 ok -s "$tmp/both.evidence/master/c/two.sty", 'copy from the master';
 
-# Stop during the slow web requests. The listing must be saved by then.
+# Stop during the slow web requests. The listing must be saved by then. Both
+# mirrors are on one server, so the second waits for the first.
 {
     local $ENV{CTAN_RATE}    = '1/s';
     local $ENV{CTAN_SAVE}    = 600;
@@ -361,22 +362,39 @@ ok -s "$tmp/both.evidence/master/c/two.sty", 'copy from the master';
     );
     for (1 .. 100) {
         last
-            if -s "$tmp/stop.mirrors.csv" && grep { $_->{rsync} =~ /good$/ && $_->{status} }
+            if -s "$tmp/stop.mirrors.csv" && grep { $_->{rsync} =~ /older$/ && $_->{status} }
             @{ read_csv('stop.mirrors') };
         sleep 0.1;
     }
     sleep 2.5;
+    is_deeply [check('busy', "$rsync/good")], [2, {}], 'one run at a time';
     kill TERM => $pid;
     waitpid $pid, 0;
     is $? >> 8, 2, 'exit code when stopped';
     my %stopped = map { $_->{rsync} =~ s{.*/}{}r => $_ } @{ read_csv('stop.mirrors') };
     is_deeply [@{ $stopped{older} }{qw(status listed differences)}], ['INCOMPLETE', 8, '1 old; 1 late'],
         'listing is saved';
-    is $stopped{good}{status}, 'OK', 'finished mirror is saved';
+    is $stopped{good}{status}, 'INCOMPLETE', 'one mirror at a time on one server';
+    sleep 0.5;
+    is system(qw(pgrep -f), '^curl -qsL'), 256, 'downloads stop too';
     my %saved = map { $_->{path} => $_ } @{ read_csv('stop') };
     like $saved{'c/two.sty'}{"$web/older"}, qr/^old size=6/,    'differences are saved';
     like $saved{'c/old.sty'}{md5},          qr/^[0-9a-f]{32}$/, 'hashes of the master are saved';
 }
+
+# Other line endings are a minor difference.
+system 'cp', '-a', "$www/master", "$www/crlf";
+spew('crlf/c/two.sty', "content of two.sty\r\n", 20 * $day);
+settle('crlf/c');
+is_deeply [check('minor', "$rsync/crlf")], [0, { crlf => 'OK 1 minor' }], 'line endings';
+my ($crlf) = grep { $_->{path} eq 'c/two.sty' } @{ read_csv('minor') };
+like $crlf->{"$rsync/crlf"}, qr/^minor line endings, size=20/, 'kind of difference';
+
+# Mirrors that banned this address are left alone.
+open my $ban, '>', "$tmp/banned.mirrors.csv" or die $!;
+print {$ban} "web,rsync,official,protocols,notice\n$web/good,$rsync/good,no,http+rsync,We banned you\n";
+close $ban or die $!;
+is_deeply [check('banned', "$rsync/good")], [0, {}], 'banned';
 
 # Columns of mirrors that are gone from the list stay, and old files can be read.
 {

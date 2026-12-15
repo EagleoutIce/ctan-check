@@ -8,12 +8,14 @@ use File::Copy     qw(copy move);
 use File::Find     qw(find finddepth);
 use File::Path     qw(make_path remove_tree);
 use File::Temp     qw(tempdir);
+use Fcntl          qw(:flock);
 use FindBin        qw($RealBin);
 use Getopt::Std;
 use List::Util qw(max min shuffle sum0);
 use IO::Handle;
 use POSIX      qw(strftime WNOHANG);
 use Pod::Usage qw(pod2usage);
+use Socket     qw(getaddrinfo getnameinfo NI_NUMERICHOST NIx_NOSERV);
 use Storable   qw(store retrieve);
 use Text::CSV;
 use Time::HiRes qw(sleep);
@@ -38,7 +40,8 @@ $ENV{TZ}                  = 'UTC';
 $ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 
 # Findings that need a look, the others are harmless.
-my %PROBLEM = (bad => 'SECURITY', size => 'SECURITY', map { $_ => 'check' } qw(old missing extra time known));
+my %PROBLEM =
+    (bad => 'SECURITY', size => 'SECURITY', map { $_ => 'check' } qw(old missing extra time known minor));
 
 # Progress goes to STDERR: lines that stay, and one live line on a terminal.
 open my $log, '>&', \*STDERR or die "cannot write to STDERR: $!\n";
@@ -80,7 +83,8 @@ my %CELL = (
     old     => 'o',
     missing => 'm',
     link    => 'k',
-    known   => 'n'
+    known   => 'n',
+    minor   => 'v'
 );
 
 my %opt =
@@ -99,10 +103,17 @@ my $tmp    = tempdir(CLEANUP => 1);
 my $parser = Text::CSV->new({ binary => 1, decode_utf8 => 0, eol => "\n" });
 
 # On Ctrl-C stop running children and save what is finished. The exit removes $tmp.
-my (%child, @unsaved, $is_saving, $is_stopped, $is_changed);
+my (%child, %busy, @unsaved, $is_saving, $is_stopped, $is_changed);
 my $saved = time;
+
+# Workers run in their own process group, so their rsync and curl stop with them.
+my $main = $$;
+
+END {
+    kill TERM => map { -$_ } keys %child if $$ == $main;
+}
 $SIG{INT} = $SIG{TERM} = sub {
-    kill TERM => keys %child;
+    kill TERM => map { -$_ } keys %child;
     $is_stopped = 1;
     return                if $is_saving;
     save(splice @unsaved) if @unsaved || $is_changed;
@@ -163,6 +174,32 @@ sub synced {
     return;
 }
 
+# Names and addresses of the servers of a mirror. Mirrors that share one are never
+# checked at the same time, as servers may ban clients with several connections.
+my %address;
+
+sub servers {
+    my ($m) = @_;
+    $m->{servers} //= [map { addresses(host($_)) } grep { $_ ne '-' } @$m{qw(web rsync)}];
+    return @{ $m->{servers} };
+}
+
+# A host and its addresses, with the port if there is one.
+sub addresses {
+    my ($host) = @_;
+    $address{$host} //= do {
+        my ($name, $port) = split /:/, $host;
+        my (undef, @found) = getaddrinfo($name, '');
+        [
+            $host,
+            map {
+                join ':', grep { defined } (getnameinfo($_->{addr}, NI_NUMERICHOST, NIx_NOSERV))[1], $port
+            } @found
+        ];
+    };
+    return @{ $address{$host} };
+}
+
 # Run a function for every mirror in its own process and keep what it returns.
 # Another function is called after each mirror and returns a text to show.
 sub parallel {
@@ -170,10 +207,15 @@ sub parallel {
     my ($count, $all) = (0, scalar @queue);
     note("$what $all mirrors, up to $opt{j} at a time");
     while (@queue || %child) {
-        if (@queue && keys %child < $opt{j}) {
-            my $m = shift @queue;
+        my ($free) = grep {
+            !grep { $busy{$_} }
+                servers($queue[$_])
+        } 0 .. $#queue;
+        if (defined $free && keys %child < $opt{j}) {
+            my $m = splice @queue, $free, 1;
             defined(my $pid = fork) or fail("cannot fork: $!");
-            if ($pid) { $child{$pid} = $m; $m->{started} = time; next }
+            if ($pid) { $child{$pid} = $m; $m->{started} = time; $busy{$_}++ for servers($m); next }
+            setpgrp;
             $SIG{INT} = $SIG{TERM} = 'DEFAULT';
             open STDERR, '>', '/dev/null';
             eval { store($work->($m), "$m->{dir}/result") } or note("$m->{name}: $@");
@@ -181,6 +223,7 @@ sub parallel {
         }
         my $pid = waitpid -1, WNOHANG;
         if (my $m = delete $child{$pid}) {
+            $busy{$_}-- for servers($m);
             %$m = (%$m, %{ retrieve("$m->{dir}/result") }) if -s "$m->{dir}/result";
             unlink "$m->{dir}/result";
             $count++;
@@ -709,8 +752,8 @@ sub summary {
         hours_behind => $lag,
         listed       => $m->{listed} // 0,
         hashed       => $n{hash},
-        differences  =>
-            join('; ', map { $n{$_} ? "$n{$_} $_" : () } qw(bad size missing old late time link extra known)),
+        differences  => join('; ',
+            map { $n{$_} ? "$n{$_} $_" : () } qw(bad size missing old late time link extra known minor)),
         notice => $m->{notice} // '',
     };
 }
@@ -939,6 +982,7 @@ sub check_mirrors {
         \&check_content,
         sub {
             my ($m) = @_;
+            explain($m);
             my $row = summary($m);
             save_later($m);
             report($m) if $row->{status} eq 'MODIFIED';
@@ -949,6 +993,51 @@ sub check_mirrors {
     );
     forgive_recent(@todo);
     save(splice @unsaved);
+    return;
+}
+
+# Compare copies with the master. Differences that cannot change what TeX does,
+# such as line endings or dates, are minor. Not while a worker uses the master.
+sub explain {
+    my ($m) = @_;
+    my @copies = @{ $m->{copies} // [] };
+    return if !@copies || grep { $busy{$_} } servers({ rsync => $MASTER, web => '-' });
+    make_path($evidence);
+    rsync_files($MASTER, "$evidence/master", grep { !-e "$evidence/master/$_" } @copies);
+    unlink "$evidence/master.files";
+    for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
+        my ($copy) = grep { -f } map { evidence_of($m->{name}) . "/$_/$path" } qw(rsync web);
+        my $kind = $copy && minor("$evidence/master/$path", $copy) or next;
+        substr($m->{column}, $master{$path}[2], 1) = $CELL{minor};
+        $m->{details}{$path} = "$kind, $m->{details}{$path}";
+    }
+    return;
+}
+
+sub slurp {
+    open my $fh, '<:raw', $_[0] or return '';
+    local $/;
+    return scalar <$fh>;
+}
+
+# What differs between two versions of a file, if it is only that.
+sub minor {
+    my ($ours, $theirs) = map { slurp($_) } @_;
+    return if $ours eq '' || $theirs eq '';
+    my $lines = sub { $_[0] =~ s/\r\n?/\n/gr =~ s/\n*\z//r };
+    return 'line endings' if $lines->($ours) eq $lines->($theirs);
+    return 'gzip header'
+        if $ours =~ /^\x1f\x8b/
+        && substr($ours, 0,                     4) eq substr($theirs, 0, 4)
+        && substr($ours, 10) eq substr($theirs, 10);
+
+    # Dates, $Id lines and IDs of PDF files.
+    my $dates = sub {
+        return $lines->($_[0]) =~ s/\$(Id|Date|Header)[^\$\n]*\$/\$$1\$/gr =~
+            s{\d{4}[-/.]\d\d[-/.]\d\d([ T]\d\d:\d\d(:\d\d)?)?}{DATE}gr =~ s/\((D:)?\d{14}[^)]*\)/(DATE)/gr =~
+            s/\/ID ?\[<\w+> ?<\w+>\]/\/ID/gr                           =~ s/(uuid:)[\w-]+/$1/gr;
+    };
+    return 'only dates' if $dates->($ours) eq $dates->($theirs);
     return;
 }
 
@@ -1048,7 +1137,7 @@ sub tidy_evidence {
                     return if !-f;
                     my ($path) = substr($_, length $dir) =~ m{^/(?:web|rsync)/(.*)};
                     my $here = $path && $master{$path};
-                    if ($name && $here && substr($column{$name}, $here->[2], 1) =~ /[bso]/) {
+                    if ($name && $here && substr($column{$name}, $here->[2], 1) =~ /[bsov]/) {
                         $needed{$path} = 1;
                     }
                     else { unlink }
@@ -1089,13 +1178,6 @@ sub save {
         };
     }
 
-    # Keep the version of the master next to the copies from mirrors.
-    my %copied = map { $_ => 1 } map { @{ $_->{copies} // [] } } @done;
-    if (%copied) {
-        make_path($evidence);
-        rsync_files($MASTER, "$evidence/master", grep { $master{$_} } keys %copied);
-        unlink "$evidence/master.files";
-    }
     tidy_evidence() if -d $evidence;
     note("saving $opt{o}");
     write_results();
@@ -1112,12 +1194,20 @@ read_mirrors();
 update_mirrors() if $opt{u} || $opt{a} || !%mirror;
 exit 0           if !$opt{a} && !@ARGV;
 
-# Skip mirrors with a recent result.
+# One run at a time, as each mirror allows one connection.
+open my $lock, '<', $0 or fail("cannot read $0: $!");
+flock $lock, LOCK_EX | LOCK_NB or fail('another ctan-check is running');
+
+# Skip mirrors with a recent result, and those that banned us.
 my @mirrors = select_mirrors();
-my $since   = utc(time - 86400 * $opt{d});
-my ($head)  = open_csv($opt{o}, @FILE);
-my %known   = map { $_ => 1 } @{ $head // [] };
-my @todo    = grep {
+for my $m (grep { ($mirror{ $_->{name} }{notice} // '') =~ /\bbann/i && !$opt{f} } @mirrors) {
+    note("skipping $m->{name}, it banned this address, see notice in $MIRRORS");
+}
+@mirrors = grep { ($mirror{ $_->{name} }{notice} // '') !~ /\bbann/i || $opt{f} } @mirrors;
+my $since  = utc(time - 86400 * $opt{d});
+my ($head) = open_csv($opt{o}, @FILE);
+my %known  = map { $_ => 1 } @{ $head // [] };
+my @todo   = grep {
     my $last = $mirror{ $_->{name} };
     $opt{f}
         || !$opt{d}
@@ -1175,6 +1265,10 @@ A mirror is given as a URL from F<mirrors.csv>, or as C<web-url[,rsync-url]>. Ne
 ones are added to that file.
 
 Results are kept in the CSV file, so only old or failed ones are fetched again.
+
+Each server gets one connection at a time, also if several mirrors share it, and
+only one run can be active. Mirrors whose notice says they banned this address
+are skipped unless B<-f> is given.
 
 =head1 OPTIONS
 
@@ -1256,13 +1350,15 @@ F<ctan-check.csv> has one row per file and one column per mirror:
     time     only the time differs    link     link on one side only
     size     different size           (empty)  not checked
     bad      different content        known    looked at and harmless
+                                      minor    only line endings, dates
+                                               or gzip header
 
 If a file differs, size, time and MD5 on the mirror follow where they are known,
 as in C<old size=6 time=2026/10/15 12:00:00>. The column C<differs> counts these
 mirrors, and C<problem> is the worst finding:
 
     SECURITY  size or bad, these rows come first
-    check     old, missing, extra, time or known
+    check     old, missing, extra, time, known or minor
     no        late or link
 
 F<mirrors.csv> has one row per mirror: its addresses, whether it is C<official>,
