@@ -1,28 +1,297 @@
 #!/usr/bin/env perl
-# Copy the page and the results into a directory for GitHub Pages. Only files
-# that differ somewhere are kept, as the full results are too large.
+# Make the results page: the mirror list, one page of findings per mirror with
+# the reason and a diff against the master's copy, and a summary in Markdown.
+# Each run is added to the history directory: a small CSV file of the mirrors
+# and one of the findings. With -r the page says that a check is running.
 use v5.26;
 use warnings;
 use File::Copy qw(copy);
+use File::Path qw(make_path);
 use FindBin    qw($RealBin);
+use POSIX      qw(strftime);
 use Text::CSV;
 
-my ($results, $mirrors, $out) = @ARGV;
-die "usage: $0 ctan-check.csv mirrors.csv directory\n" if !$out;
-mkdir $out;
-copy("$RealBin/index.html", "$out/index.html")  or die "index.html: $!";
-copy($mirrors,              "$out/mirrors.csv") or die "$mirrors: $!";
+my $running = @ARGV && $ARGV[0] eq '-r' && shift;
+my ($results, $mirrors, $history, $out) = @ARGV;
+die "usage: $0 [-r] ctan-check.csv mirrors.csv history directory\n" if !$out;
+my $evidence = $results =~ s/\.csv$//r . '.evidence';
+make_path("$out/mirror", "$out/diff", "$out/history", $history);
+copy("$RealBin/$_", "$out/$_")          or die "$_: $!" for qw(style.css sort.js);
+copy($mirrors,      "$out/mirrors.csv") or die "$mirrors: $!";
 
+my %reason = (
+    bad     => 'other content than on the master, and not an older version',
+    size    => 'other size than on the master, and not an older version',
+    damaged => 'a broken archive, the copy on the master is fine',
+    minor   => 'differs only in',
+    known   => 'a difference that was looked at, see known.csv',
+    old     => 'an older version',
+    missing => 'missing on the mirror',
+    extra   => 'only on the mirror',
+    time    => 'same size, other time',
+    link    => 'a link instead of a file, or the other way round',
+);
+my $critical = 'TeX reads such files or they run code, so this could be an attack';
+my @order    = (qw(MODIFIED DAMAGED DIFFERS INCOMPLETE DOWN MISSING OUTDATED PENDING OK), 'not checked');
+
+sub key { return $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr }
+
+sub html { return ($_[0] // '') =~ s/([&<>"])/'&#' . ord($1) . ';'/ger }
+
+sub anchor { return '<a href="' . html($_[0]) . '">' . html($_[1]) . '</a>' }
+
+sub write_file {
+    my ($file, @text) = @_;
+    open my $fh, '>', "$out/$file" or die "$file: $!";
+    print {$fh} @text;
+    close $fh or die "$file: $!";
+    return;
+}
+
+# A page with a text and tables. Each table is a title, the column titles, and
+# rows of cells that are HTML.
+sub page {
+    my ($file, $title, $text, @tables) = @_;
+    my $up = $file =~ m{/} ? '../' : '';
+    write_file(
+        $file, <<"END",
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<title>@{[html($title)]}</title>
+<link rel="stylesheet" href="${up}style.css">
+<script src="${up}sort.js" defer></script>
+</head>
+<body>
+<h1>@{[html($title)]}</h1>
+$text
+END
+        (map { table(@$_) } @tables),
+        "</body>\n</html>\n"
+    );
+    return;
+}
+
+sub table {
+    my ($caption, $head, @rows) = @_;
+    return join '', $caption ? "<h2>$caption</h2>\n" : '', '<table>', "\n<tr>",
+        (map { "<th>$_</th>" } @$head), "</tr>\n", (
+        map {
+                  '<tr>'
+                . join('', map { '<td>' . ($_ // '') . '</td>' } @$_)
+                . "</tr>\n"
+        } @rows
+        ),
+        "</table>\n";
+}
+
+# A unified diff of the kept copy against the master's copy, if both are text.
+sub diff {
+    my ($mirror, $path) = @_;
+    my ($copy) = grep { -f } map { "$evidence/" . key($mirror) . "/$_/$path" } qw(rsync web);
+    my $ours = "$evidence/master/$path";
+    return '' if !$copy || !-f $ours;
+    my $file = 'diff/' . key("$mirror/$path") . '.txt';
+    my $text = '';
+    if (-T $copy && -T $ours) {
+        open my $diff, '-|', qw(diff -u --label), "master/$path", '--label', "mirror/$path", $ours, $copy
+            or die "diff: $!";
+        $text = join '', <$diff>;
+    }
+    write_file($file, $text || sprintf "binary files differ: master %d bytes, mirror %d bytes\n",
+        -s $ours, -s $copy);
+    return $file;
+}
+
+# Findings per mirror.
 my $csv = Text::CSV->new({ binary => 1, decode_utf8 => 0, eol => "\n" });
-open my $in, '<', $results            or die "$results: $!";
-open my $to, '>', "$out/problems.csv" or die "problems.csv: $!";
+open my $in, '<', $results or die "$results: $!";
 my $head = $csv->getline($in);
-$csv->print($to, [qw(path size modified problem differs mirrors)]);
+my %found;
 while (my $row = $csv->getline($in)) {
     next if $row->[4] !~ /^(SECURITY|check)$/;
-    my @cells = map {
-        $row->[$_] =~ /^(ok|hash|late)?$/ ? () : $head->[$_] =~ s{^\w+://([^/]+).*}{$1}r . " $row->[$_]"
-    } 6 .. $#$row;
-    $csv->print($to, [@$row[0 .. 2, 4, 5], join ' | ', @cells]);
+    for my $i (6 .. $#$row) {
+        my ($code, $detail) = split / /, $row->[$i], 2;
+        next if !$code || !$reason{$code};
+        my $problem = $code =~ /^(bad|size)$/ && $row->[4] eq 'SECURITY' ? 'SECURITY' : 'check';
+        push @{ $found{ $head->[$i] } }, [$problem, @$row[0 .. 3], $code, $detail // ''];
+    }
 }
-close $to or die "problems.csv: $!";
+
+# The mirror list.
+my $list = Text::CSV::csv(in => $mirrors, headers => 'auto', decode_utf8 => 0);
+my %rank = map { $order[$_] => $_ } 0 .. $#order;
+$_->{status} ||= 'not checked' for @$list;
+my @list = sort { $rank{ $a->{status} } <=> $rank{ $b->{status} } } @$list;
+my %count;
+$count{ $_->{status} }++ for @list;
+my $counts = join ', ', map { "$count{$_} $_" } grep { $count{$_} } @order;
+my $last   = (sort map { $_->{checked} } @list)[-1] // '';
+
+# Add this run to the history.
+my @MIRROR = qw(mirror status checked verified hashed hours_behind differences warning);
+if ($last =~ /^([\d-]+)/) {
+    Text::CSV::csv(
+        in => [
+            map {
+                my $m = $_;
+                [$m->{web} || $m->{rsync}, map { $m->{$_} } @MIRROR[1 .. $#MIRROR]]
+            } @list
+        ],
+        out     => "$history/$1.csv",
+        headers => \@MIRROR
+    );
+    Text::CSV::csv(
+        in => [
+            map {
+                my $m = $_;
+                map { [$m, @$_] } @{ $found{$m} }
+            } sort keys %found
+        ],
+        out     => "$history/$1-files.csv",
+        headers => [qw(mirror problem path size modified md5 finding details)]
+    );
+}
+
+# Results of each mirror in earlier runs.
+my (%past, %since);
+for my $file (sort glob "\Q$history\E/*.csv") {
+    copy($file, "$out/history/")             or die "$file: $!";
+    my ($date) = $file =~ m{/([\d-]+)\.csv$} or next;
+    for my $row (@{ Text::CSV::csv(in => $file, headers => 'auto', decode_utf8 => 0) }) {
+        $since{ $row->{mirror} } //= $date;
+        unshift @{ $past{ $row->{mirror} } },
+            [
+            qq(<span class="$row->{status}">$row->{status}</span>),
+            html($date),
+            map({ html($row->{$_}) } qw(verified hours_behind differences)),
+            anchor("../history/$date-files.csv", 'files')
+            ];
+    }
+}
+
+# A page per mirror: findings, possible attacks first, then the history.
+for my $m (@list) {
+    my $name = $m->{web} || $m->{rsync};
+    my @rows = map {
+        my ($problem, $path, $size, $time, $md5, $code, $detail) = @$_;
+        my $why = $reason{$code};
+        $why .= ' ' . $detail =~ s/,.*//r if $code eq 'minor';
+        $why .= ". $critical"             if $problem eq 'SECURITY';
+        my $diff = diff($name, $path);
+        [
+            qq(<span class="$problem">$problem</span>),
+            html($path),
+            qq(<span class="reason">) . html($why) . "</span>",
+            html("size=$size time=$time" . ($md5 && " md5=$md5")),
+            html($detail =~ s/^[^=]*, //r),
+            $diff && anchor("../$diff", 'diff')
+        ];
+    } sort { $a->[0] cmp $b->[0] || $a->[1] cmp $b->[1] } @{ $found{$name} // [] };
+    page(
+        'mirror/' . key($name) . '.html', $name, <<"END",
+<p><a href="../">All mirrors</a></p>
+<p>@{[html($m->{status})]}: @{[html($m->{warning} || 'no warnings')]}. Checked over: @{[checked($m) =~ s/<br>/, /gr]}.
+Tracked since @{[$since{$name} // 'today']}.</p>
+<p class="small">SECURITY: a file that TeX reads or that runs code differs from the master's copy, and
+it is not an older version. check: older, missing, broken, minor or known differences. The diff compares
+the copy from the mirror with the master's copy at the time of the check. Click a column title to sort.</p>
+END
+        ['Files that differ', [qw(Problem File Reason Master Mirror Diff)], @rows],
+        [
+            'History',
+            ['Status', 'Date', 'Verified', 'Hours behind', 'Differences', 'Findings'],
+            @{ $past{$name} // [] }
+        ]
+    );
+}
+
+# The check starts on Mondays at 3:17 UTC.
+my $next = int(time / 60) * 60 + 60;
+$next += 60 while strftime('%u %H:%M', gmtime $next) ne '1 03:17';
+
+# How a mirror was checked: over HTTP(S), rsync, and whether its server hashed files.
+sub checked {
+    my ($m)  = @_;
+    my $web  = $m->{web} =~ /^(\w+):/ ? uc $1 : '';
+    my %word = (ok => 'ok', failed => 'failed', '' => 'not checked');
+    return join '<br>', ($web ? "$web: $word{ $m->{web_check} // '' }" : ()),
+        ($m->{rsync}                                    ? "rsync: $word{ $m->{rsync_check} // '' }" : ()),
+        ($m->{server_hash} && $m->{server_hash} ne 'no' ? "server hashes: $m->{server_hash}"        : ());
+}
+
+page(
+    'index.html', 'CTAN mirror check', <<"END",
+@{[$running ? '<p class="running">A check is running now. The results below are from the last one.</p>' : '']}
+<p>Whether CTAN mirrors serve the same files as the CTAN master, checked by
+<a href="https://github.com/EagleoutIce/ctan-check">ctan-check</a>. Last check: @{[$last =~ s/T/ /r =~ s/:\d\dZ/ UTC/r]}.
+Next check: @{[strftime('%Y-%m-%d %H:%M UTC', gmtime $next)]}. Data: <a href="mirrors.csv">mirrors.csv</a>,
+<a href="history/">earlier runs</a>.</p>
+<p>$counts</p>
+<p class="small">MODIFIED: a file that TeX reads or that runs code differs from the master's copy, and it
+is not an older version. That could be an attack. DAMAGED: broken archives. DIFFERS: documentation or
+pictures differ. OUTDATED and MISSING: the mirror is behind. PENDING: the master changed in the last day.
+Verified: share of all files whose content was compared. Mirrors whose server does not hash files for us
+can only be checked with some downloads per week. Click a status for the files and the history, and a
+column title to sort.</p>
+END
+    [
+        '',
+        [
+            'Status', 'Mirror',  'Checked over', 'Official', 'Hours behind', 'Verified',
+            'Since',  'Warning', 'Notice'
+        ],
+        map {
+            my $name = $_->{web} || $_->{rsync};
+            [
+                qq(<a class="$_->{status}" href="mirror/) . key($name) . qq(.html">$_->{status}</a>),
+                anchor($name, $name),
+                checked($_),
+                map({ html($_) } @$_{qw(official hours_behind verified)}),
+                html($since{$name}),
+                html($_->{warning}),
+                '<span class="small">' . html($_->{notice}) . '</span>'
+            ]
+        } @list
+    ]
+);
+
+# The list of earlier runs.
+page(
+    'history/index.html',
+    'Earlier runs',
+    '<p><a href="../">All mirrors</a></p>',
+    [
+        '',
+        ['Date', 'Mirrors', 'Findings'],
+        map {
+            my $d = s{.*/|\.csv$}{}gr;
+            [html($d), anchor("$d.csv", 'mirrors'), anchor("$d-files.csv", 'files')]
+            }
+            reverse grep { m{/[\d-]+\.csv$} } sort glob "\Q$history\E/*.csv"
+    ]
+);
+
+# Mirrors with possible attacks, for the summary of a CI run.
+my @bad = map {
+    my $name = $_->{web} || $_->{rsync};
+    "| [$name](https://eagleoutice.github.io/ctan-check/mirror/" . key($name) . ".html) | $_->{warning} |"
+} grep { $_->{status} eq 'MODIFIED' } @list;
+write_file(
+    'summary.md',
+    @bad
+    ? join("\n",
+        'Possible attacks: these mirrors serve files that TeX reads or that run code with other content than',
+        'the master, and the files are not older versions.',
+        '',
+        '| Mirror | Warning |',
+        '| --- | --- |',
+        @bad,
+        '',
+        '')
+    : "No modified files found.\n\n",
+    "$counts\n"
+);

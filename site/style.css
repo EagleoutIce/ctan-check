@@ -1,0 +1,12 @@
+body { font: 14px/1.4 sans-serif; margin: 1em auto; max-width: 80em; padding: 0 1em; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left; vertical-align: top; }
+th { background: #f4f4f4; cursor: pointer; }
+td { overflow-wrap: break-word; }
+td:first-child { white-space: nowrap; }
+.MODIFIED, .SECURITY { color: #b00; font-weight: bold; }
+.DAMAGED, .MISSING, .OUTDATED, .DIFFERS, .check { color: #a60; }
+.OK { color: #070; }
+.small { color: #666; font-size: 12px; }
+.running { background: #ffd; border: 1px solid #cc8; padding: 6px; }
+.reason { display: block; min-width: 16em; }

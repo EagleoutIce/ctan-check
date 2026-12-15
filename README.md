@@ -34,4 +34,6 @@ Needs Perl, curl 7.84+, rsync, gpgv and the modules in `cpanfile`
 Results are reused for 5 days (`-d`) and saved while running.
 
 The latest results of the weekly check are at
-<https://eagleoutice.github.io/ctan-check/>. The page is `site/index.html`.
+<https://eagleoutice.github.io/ctan-check/>, with a page per mirror that explains each finding and
+links a diff. `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
+the findings to the `history` branch.

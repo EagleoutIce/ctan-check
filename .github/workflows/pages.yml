@@ -1,0 +1,40 @@
+name: pages
+
+on:
+  workflow_call:
+    inputs:
+      running:
+        type: boolean
+        default: false
+
+jobs:
+  pages:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: history
+          path: history
+      - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            cache/texlive.gpg
+            ctan-check.csv
+            ctan-check.evidence
+            mirrors.csv
+          key: results-v4-${{ github.run_id }}-pages
+          restore-keys: results-v4-
+      - run: site/build ${{ inputs.running && '-r' || '' }} ctan-check.csv mirrors.csv history _site
+      - uses: actions/upload-pages-artifact@v5
+      - id: deploy
+        uses: actions/deploy-pages@v5
