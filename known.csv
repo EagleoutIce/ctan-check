@@ -1,0 +1,17 @@
+path,md5,mirror,reason
+graphics/pstricks/contrib/pedigree/pedigree-perl/doc/pedigree.tex,af6e965e872321abf567aa1823c76f9b,,"older upload, only the date format in $Id differs"
+macros/latex/contrib/philosophersimprint/philosophersimprint.ins,d856a42dac57ed2733509dddf127911c,,"older upload, only the date format in $Id differs"
+info/digests/nts-l/9310.gz,de1c9fbcfbf2f955fdb1e0d108ff0315,,only the time in the gzip header differs
+info/digests/nts-l/9311.gz,1d573467094f7750b0a9fbf187c99090,,only the time in the gzip header differs
+info/digests/nts-l/9312.gz,498c3da21d8751ef2a3befd7b65c29d6,,only the time in the gzip header differs
+macros/latex/contrib/amsrefs/rkeyval.pdf,c74c21a8ace01f18cf2eea8acd3a234c,,same document built two days earlier
+support/convert/convdoc.tex,d07f9912295e0e2627edd3e73c382aff,,"older upload, convert.doc instead of convert.dtx"
+support/xpdfopen/configure,1f210c500ea25c6f46c92edda54b5f13,,"older upload, only a line break differs"
+*.html,,au.mirrors.cicku.me,Cloudflare hides e-mail addresses in web pages
+*.html,,kr.mirrors.cicku.me,Cloudflare hides e-mail addresses in web pages
+*.html,,tw.mirrors.cicku.me,Cloudflare hides e-mail addresses in web pages
+*.html,,us.mirrors.cicku.me,Cloudflare hides e-mail addresses in web pages
+*.html,,za.mirrors.cicku.me,Cloudflare hides e-mail addresses in web pages
+*.html,,ctan.javinator9889.com,Cloudflare hides e-mail addresses in web pages
+*.html,,mirrors.sukhala.in,Cloudflare hides e-mail addresses in web pages
+*.html,,mirror.truenetwork.ru,the server adds icons to web pages
