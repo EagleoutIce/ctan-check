@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CTAN mirror check</title>
+<style>
+  body { font: 14px/1.4 sans-serif; margin: 1em auto; max-width: 75em; padding: 0 1em; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left; vertical-align: top; }
+  th { background: #f4f4f4; }
+  #mirrors td:nth-child(6) { min-width: 18em; }
+  .MODIFIED, .SECURITY { color: #b00; font-weight: bold; }
+  .DAMAGED, .MISSING, .OUTDATED, .DIFFERS, .check { color: #a60; }
+  .OK { color: #070; }
+  .small { color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>CTAN mirror check</h1>
+<p>
+  Whether CTAN mirrors serve the same files as the CTAN master, checked by
+  <a href="https://github.com/EagleoutIce/ctan-check">ctan-check</a>.
+  Last check: <span id="checked">?</span>.
+  Data: <a href="mirrors.csv">mirrors.csv</a>, <a href="problems.csv">problems.csv</a>.
+</p>
+<p id="counts"></p>
+
+<h2>Mirrors</h2>
+<table id="mirrors"></table>
+
+<h2>Files that differ</h2>
+<p class="small">
+  SECURITY: a file that TeX reads or that runs code differs, and nothing explains it.
+  check: older, missing, minor or known differences. At most 500 files are shown.
+</p>
+<table id="files"></table>
+
+<script>
+// Parse CSV with quoted cells into a list of objects.
+function parse(text) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (c !== '\r') cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  const head = rows.shift();
+  return rows.map(r => Object.fromEntries(head.map((h, i) => [h, r[i] || ''])));
+}
+
+function escape(text) {
+  return text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+}
+
+// Fill a table from rows, with columns as [title, function of a row].
+function table(id, rows, columns) {
+  const head = '<tr>' + columns.map(c => '<th>' + c[0] + '</th>').join('') + '</tr>';
+  const body = rows.map(r => '<tr>' + columns.map(c => '<td>' + c[1](r) + '</td>').join('') + '</tr>');
+  document.getElementById(id).innerHTML = head + body.join('');
+}
+
+const text = (row, key) => escape(row[key]);
+const marked = (row, key) => '<span class="' + escape(row[key]) + '">' + escape(row[key]) + '</span>';
+
+async function load(file) {
+  const response = await fetch(file);
+  return parse(await response.text());
+}
+
+load('mirrors.csv').then(mirrors => {
+  const counts = {};
+  mirrors.forEach(m => counts[m.status || 'unchecked'] = (counts[m.status || 'unchecked'] || 0) + 1);
+  document.getElementById('counts').innerHTML = Object.keys(counts).sort()
+    .map(s => '<span class="' + s + '">' + counts[s] + ' ' + s + '</span>').join(', ');
+  document.getElementById('checked').textContent =
+    mirrors.map(m => m.checked).sort().pop().replace('T', ' ').replace('Z', ' UTC') || '?';
+  table('mirrors', mirrors, [
+    ['Status', r => marked(r, 'status')],
+    ['Mirror', r => { const url = r.web || r.rsync; return '<a href="' + escape(url) + '">' + escape(url) + '</a>'; }],
+    ['Official', r => text(r, 'official')],
+    ['Hours behind', r => text(r, 'hours_behind')],
+    ['Verified', r => text(r, 'verified')],
+    ['Warning', r => text(r, 'warning')],
+    ['Notice', r => '<span class="small">' + text(r, 'notice') + '</span>'],
+  ]);
+});
+
+load('problems.csv').then(files => {
+  files.sort((a, b) => (a.problem === 'SECURITY' ? 0 : 1) - (b.problem === 'SECURITY' ? 0 : 1));
+  table('files', files.slice(0, 500), [
+    ['Problem', r => marked(r, 'problem')],
+    ['File', r => text(r, 'path')],
+    ['Size', r => text(r, 'size')],
+    ['Modified', r => text(r, 'modified')],
+    ['Mirrors', r => '<span class="small">' + text(r, 'mirrors').replaceAll(' | ', '<br>') + '</span>'],
+  ]);
+});
+</script>
+</body>
+</html>

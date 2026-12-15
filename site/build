@@ -1,0 +1,28 @@
+#!/usr/bin/env perl
+# Copy the page and the results into a directory for GitHub Pages. Only files
+# that differ somewhere are kept, as the full results are too large.
+use v5.26;
+use warnings;
+use File::Copy qw(copy);
+use FindBin    qw($RealBin);
+use Text::CSV;
+
+my ($results, $mirrors, $out) = @ARGV;
+die "usage: $0 ctan-check.csv mirrors.csv directory\n" if !$out;
+mkdir $out;
+copy("$RealBin/index.html", "$out/index.html")  or die "index.html: $!";
+copy($mirrors,              "$out/mirrors.csv") or die "$mirrors: $!";
+
+my $csv = Text::CSV->new({ binary => 1, decode_utf8 => 0, eol => "\n" });
+open my $in, '<', $results            or die "$results: $!";
+open my $to, '>', "$out/problems.csv" or die "problems.csv: $!";
+my $head = $csv->getline($in);
+$csv->print($to, [qw(path size modified problem differs mirrors)]);
+while (my $row = $csv->getline($in)) {
+    next if $row->[4] !~ /^(SECURITY|check)$/;
+    my @cells = map {
+        $row->[$_] =~ /^(ok|hash|late)?$/ ? () : $head->[$_] =~ s{^\w+://([^/]+).*}{$1}r . " $row->[$_]"
+    } 6 .. $#$row;
+    $csv->print($to, [@$row[0 .. 2, 4, 5], join ' | ', @cells]);
+}
+close $to or die "problems.csv: $!";
