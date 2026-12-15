@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Weekly. GitHub sends an e-mail only if a run fails, which is when a mirror
-  # serves modified files that are not in known.csv.
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
@@ -70,7 +68,7 @@ jobs:
           DAYS: ${{ inputs.days || '5' }}
           FILES: ${{ inputs.files || '300' }}
           GIGABYTES: ${{ inputs.gigabytes || '5' }}
-        # Stop in time to save the results. What is left is checked in the next run.
+        # Stop in time to save the results. The next run goes on.
         run: |
           [[ $MIRRORS == all ]] && MIRRORS=-a
           read -ra args <<<"$MIRRORS"
