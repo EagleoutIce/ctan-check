@@ -18,13 +18,15 @@ Needs Perl, curl 7.84+, rsync, gpgv and the modules in `cpanfile`
   `-b 5` stops after 5 GB per mirror and goes on in the next run.
 - Other mirrors serve random files and archives over HTTP(S), 1000 per run.
 - Files updated in the last 24 hours, and older versions, count as outdated.
-- Differences in line endings, dates or gzip headers count as minor.
+- Differences in line endings, dates or gzip headers count as minor, broken
+  archives as damaged.
 - Each server gets one connection at a time and one web request per second.
 
 ## Output
 
 - `ctan-check.csv`: one row per file, one column per mirror. Modified files
-  come first, marked `SECURITY`.
+  that TeX reads or that run code come first, marked `SECURITY`. Only these
+  make the run fail.
 - `mirrors.csv`: one row per mirror, with the result of the last check.
 - `ctan-check.evidence/`: copies of modified files and the master's version.
 - `known.csv`: differences that were looked at and are harmless.
