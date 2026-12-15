@@ -32,3 +32,6 @@ Needs Perl, curl 7.84+, rsync, gpgv and the modules in `cpanfile`
 - `known.csv`: differences that were looked at and are harmless.
 
 Results are reused for 5 days (`-d`) and saved while running.
+
+The latest results of the weekly check are at
+<https://eagleoutice.github.io/ctan-check/>. The page is `site/index.html`.
