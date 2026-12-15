@@ -9,7 +9,8 @@ use File::Find     qw(find finddepth);
 use File::Path     qw(make_path remove_tree);
 use File::Temp     qw(tempdir);
 use Fcntl          qw(:flock);
-use FindBin        qw($RealBin);
+use IO::Uncompress::AnyUncompress;
+use FindBin qw($RealBin);
 use Getopt::Std;
 use List::Util qw(max min shuffle sum0);
 use IO::Handle;
@@ -40,8 +41,11 @@ $ENV{TZ}                  = 'UTC';
 $ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 
 # Findings that need a look, the others are harmless.
-my %PROBLEM =
-    (bad => 'SECURITY', size => 'SECURITY', map { $_ => 'check' } qw(old missing extra time known minor));
+my %PROBLEM = (
+    bad  => 'SECURITY',
+    size => 'SECURITY',
+    map { $_ => 'check' } qw(old missing extra time known minor damaged)
+);
 
 # Progress goes to STDERR: lines that stay, and one live line on a terminal.
 open my $log, '>&', \*STDERR or die "cannot write to STDERR: $!\n";
@@ -84,7 +88,8 @@ my %CELL = (
     missing => 'm',
     link    => 'k',
     known   => 'n',
-    minor   => 'v'
+    minor   => 'v',
+    damaged => 'd'
 );
 
 my %opt =
@@ -323,7 +328,7 @@ sub web_files {
             qq(url = "$url/$path"\noutput = "$to/$_"\n)
         } @files
     );
-    open my $fh, '-|', qw(curl -qsL --create-dirs --fail-early --connect-timeout 15 --max-time 90
+    open my $fh, '-|', qw(curl -qsLR --create-dirs --fail-early --connect-timeout 15 --max-time 90
         --retry 2 --retry-max-time 60 --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
         '--rate', $RATE, '--max-filesize', $limit, '-K', "$to.curl",
         '-w', '%{http_code}.%{exitcode} %{url_effective} %{filename_effective}\n'
@@ -558,8 +563,9 @@ sub check_content {
         for my $file (grep { -f } "$rsync/$path", "$web/$path") {
             my $md5 = md5($file);
             if ($md5 eq $master{$path}[3]) { $found{$path} //= 'hash'; next }
-            $found{$path} = 'bad' if $master{$path}[3];
-            $there{$path} = [$file, -s $file, $md5];
+            my $time = strftime('%Y/%m/%d %H:%M:%S', gmtime((stat $file)[9]));
+            $found{$path} = $time lt $master{$path}[1] ? 'old' : 'bad' if $master{$path}[3];
+            $there{$path} = [$file, -s $file, $md5, $time];
         }
     }
     for my $path (grep { $found{$_} eq 'bad' } keys %found) {
@@ -572,13 +578,13 @@ sub check_content {
     my (%details, @copies);
     for my $path (grep { $code->{$_} ne 'hash' } keys %$code) {
         my ($size, $time) = @{ $m->{delta}{$path} // [] };
-        my ($file, $bytes, $md5) = @{ $there{$path} // [] };
+        my ($file, $bytes, $md5, $when) = @{ $there{$path} // [] };
         if ($file && $code->{$path} =~ /^(bad|size|old)$/) {
             my $copy = evidence_of($m->{name}) . substr $file, length $m->{dir};
             make_path(dirname($copy));
             copy($file, $copy) and push @copies, $path;
         }
-        $details{$path} = describe($size // $bytes, $time, $md5);
+        $details{$path} = describe($size // $bytes, $time // $when, $md5);
     }
     $details{$_} = describe(@{ $m->{delta}{$_} }) for keys %{ $result{extra} };
     remove_tree($web, $rsync);
@@ -688,11 +694,8 @@ sub judge {
 
         # An older version of the file is outdated, not changed.
         my $there = $delta->{$path};
-        next
-            if $is eq 'bad'
-            && $there
-            && $there->[1] lt $master{$path}[1]
-            && ($code{$path} // '') =~ /^(old|late)$/;
+        $is = ($code{$path} // '') eq 'late' ? 'late' : 'old'
+            if $is eq 'bad' && $there && $there->[1] && $there->[1] lt $master{$path}[1];
         $is = 'late'
             if $is ne 'hash' && $recent->($path, $master{$path}[1]) || $is eq 'missing' && $busy->($path);
         $code{$path} = $is;
@@ -715,9 +718,14 @@ sub summary {
         || "$web$rsync" =~ /failed/
         || !$m->{copied}
         || $web eq 'ok' && $m->{answers} <= @{ $m->{web_files} };
+    my $modified = 0;
+    while ($m->{column} =~ /[bs]/g) { $modified++ if is_critical($paths[$-[0]]) }
+    my $other = $n{bad} + $n{size} - $modified;
     my $status =
           $m->{is_partial}                         ? 'INCOMPLETE'
-        : $n{bad} || $n{size}                      ? 'MODIFIED'
+        : $modified                                ? 'MODIFIED'
+        : $n{damaged}                              ? 'DAMAGED'
+        : $other                                   ? 'DIFFERS'
         : "$web$rsync" !~ /ok/                     ? 'DOWN'
         : $n{missing}                              ? 'MISSING'
         : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
@@ -731,11 +739,12 @@ sub summary {
         $m->{is_partial} || $m->{copied} ? ()                       : 'not all files could be hashed',
         $web eq 'ok' && $m->{answers} <= @{ $m->{web_files} } ? 'some web requests failed' : (),
     );
-    my $modified = $n{bad} + $n{size};
-    my $warning  = join '; ',
+    my $warning = join '; ',
         (
         $modified                     ? "SECURITY: $modified modified files"        : (),
         @failed                       ? 'not fully checked: ' . join(', ', @failed) : (),
+        $n{damaged}                   ? "$n{damaged} damaged files"                 : (),
+        $other                        ? "$other other documents or images differ"   : (),
         $n{missing}                   ? "$n{missing} files missing"                 : (),
         $n{old}                       ? "$n{old} old files"                         : (),
         $lag ne '' && $lag >= $opt{g} ? "$lag hours behind"                         : (),
@@ -753,7 +762,8 @@ sub summary {
         listed       => $m->{listed} // 0,
         hashed       => $n{hash},
         differences  => join('; ',
-            map { $n{$_} ? "$n{$_} $_" : () } qw(bad size missing old late time link extra known minor)),
+            map { $n{$_} ? "$n{$_} $_" : () }
+                qw(bad size damaged missing old late time link extra known minor)),
         notice => $m->{notice} // '',
     };
 }
@@ -842,6 +852,7 @@ sub count_differences {
         my ($path, $code) = @$_;
         my $file    = $differs{$path} //= ['no', 0];
         my $problem = $PROBLEM{$code} // 'no';
+        $problem   = 'check'  if $problem eq 'SECURITY' && !is_critical($path);
         $file->[0] = $problem if $problem eq 'SECURITY' || $file->[0] eq 'no';
         $file->[1]++;
     }
@@ -996,8 +1007,9 @@ sub check_mirrors {
     return;
 }
 
-# Compare copies with the master. Differences that cannot change what TeX does,
-# such as line endings or dates, are minor. Not while a worker uses the master.
+# Compare copies with the master, but not while a worker uses its server. Broken
+# archives are damaged. Differences that cannot change what TeX does, such as line
+# endings or dates, are minor.
 sub explain {
     my ($m) = @_;
     my @copies = @{ $m->{copies} // [] };
@@ -1007,11 +1019,24 @@ sub explain {
     unlink "$evidence/master.files";
     for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
         my ($copy) = grep { -f } map { evidence_of($m->{name}) . "/$_/$path" } qw(rsync web);
-        my $kind = $copy && minor("$evidence/master/$path", $copy) or next;
-        substr($m->{column}, $master{$path}[2], 1) = $CELL{minor};
+        next if !$copy;
+        my $ours = "$evidence/master/$path";
+        my ($code, $kind) = !intact($copy)
+            && intact($ours) ? ('damaged', 'fails its own check') : ('minor', minor($ours, $copy));
+        next if !$kind;
+        substr($m->{column}, $master{$path}[2], 1) = $CELL{$code};
         $m->{details}{$path} = "$kind, $m->{details}{$path}";
     }
     return;
+}
+
+# Whether an archive or compressed file passes its own checks. Others do.
+sub intact {
+    my $file = IO::Uncompress::AnyUncompress->new($_[0], Transparent => 0, MultiStream => 1, Strict => 1)
+        or return 1;
+    my $buffer;
+    while ((my $status = $file->read($buffer, 1 << 20)) != 0) { return 0 if $status < 0 }
+    return !$file->error;
 }
 
 sub slurp {
@@ -1041,12 +1066,19 @@ sub minor {
     return;
 }
 
+# Changes in files that can run code or are read by TeX are critical. Those in
+# documentation and pictures are not.
+sub is_critical {
+    return $_[0] !~
+        m{\.(pdf|png|jpe?g|gif|svg|webp|ico|html?|css|md|txt|log)$|(^|/)(README|VERSION|CHANGES|NEWS)[^/]*$}i;
+}
+
 # Name modified files as soon as they are found.
 sub report {
     my ($m) = @_;
     my $at = evidence_of($m->{name});
     my @bad;
-    while ($m->{column} =~ /[bs]/g) { push @bad, $paths[$-[0]] }
+    while ($m->{column} =~ /[bs]/g) { push @bad, $paths[$-[0]] if is_critical($paths[$-[0]]) }
     note(red("SECURITY: " . host($m->{name}) . " serves a modified $_")) for @bad[0 .. min(9, $#bad)];
     note(red('SECURITY: and ' . (@bad - 10) . ' more')) if @bad > 10;
     note("copies are in $at and $evidence/master")      if -d $at;
@@ -1137,7 +1169,7 @@ sub tidy_evidence {
                     return if !-f;
                     my ($path) = substr($_, length $dir) =~ m{^/(?:web|rsync)/(.*)};
                     my $here = $path && $master{$path};
-                    if ($name && $here && substr($column{$name}, $here->[2], 1) =~ /[bsov]/) {
+                    if ($name && $here && substr($column{$name}, $here->[2], 1) =~ /[bsovd]/) {
                         $needed{$path} = 1;
                     }
                     else { unlink }
@@ -1338,7 +1370,10 @@ mirror, differences, time of the check. The status is one of
     MISSING     lacks files it should have
     INCOMPLETE  some requests failed
     DOWN        nothing could be fetched
-    MODIFIED    content differs and no recent update explains it
+    DIFFERS     only documentation or pictures differ
+    DAMAGED     serves broken archives
+    MODIFIED    files that TeX reads or that run code differ, and nothing
+                explains it
 
 Progress is shown on standard error.
 
@@ -1352,13 +1387,16 @@ F<ctan-check.csv> has one row per file and one column per mirror:
     bad      different content        known    looked at and harmless
                                       minor    only line endings, dates
                                                or gzip header
+                                      damaged  broken archive
+
 
 If a file differs, size, time and MD5 on the mirror follow where they are known,
 as in C<old size=6 time=2026/10/15 12:00:00>. The column C<differs> counts these
 mirrors, and C<problem> is the worst finding:
 
-    SECURITY  size or bad, these rows come first
-    check     old, missing, extra, time, known or minor
+    SECURITY  size or bad in a file that TeX reads or that runs code, these
+              rows come first
+    check     old, missing, extra, time, known, minor or damaged
     no        late or link
 
 F<mirrors.csv> has one row per mirror: its addresses, whether it is C<official>,

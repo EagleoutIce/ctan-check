@@ -410,4 +410,34 @@ is_deeply [check('banned', "$rsync/good")], [0, {}], 'banned';
 is_deeply [check('old', '-d', 0, "$web/good,$rsync/good")], [0, { good => 'OK' }],
     'file from an older version';
 
+# Older versions with the same size are outdated, also over HTTP(S).
+system 'cp', '-a', "$www/master", "$www/samesize";
+spew('samesize/c/two.sty', "CONTENT OF TWO.STY\n", 60 * $day);
+settle('samesize/c');
+is_deeply [check('samesize', "$rsync/samesize")], [0, { samesize => 'OUTDATED 1 old' }], 'older version';
+is_deeply [check('webold', "$web/samesize")], [0, { samesize => 'OUTDATED 1 old' }],
+    'older version over HTTP';
+
+# Broken archives are damaged, not modified.
+use IO::Compress::Gzip qw(gzip);
+gzip \("x" x 1000) => "$www/master/c/pack.gz" or die;
+settle('master/c', 'master/c/pack.gz');
+system 'cp', '-a', "$www/master", "$www/broken";
+open my $gz, '+<', "$www/broken/c/pack.gz" or die $!;
+seek $gz, 12, 0;
+print {$gz} "\0\0\0\0";
+close $gz or die $!;
+utime((stat "$www/master/c/pack.gz")[8, 9], "$www/broken/c/pack.gz");
+settle('broken/c');
+is_deeply [check('damaged', "$rsync/broken")], [0, { broken => 'DAMAGED 1 damaged' }], 'damaged archive';
+
+# Changed documentation is no security issue.
+spew('master/c/manual.pdf', "manual\n", 30 * $day);
+settle('master/c');
+system 'cp', '-a', "$www/master", "$www/docs";
+spew('docs/c/manual.pdf', "MANUAL\n", 30 * $day);
+settle('docs/c');
+is_deeply [check('docs', "$rsync/docs")], [0, { docs => 'DIFFERS 1 bad' }], 'documentation differs';
+is read_csv('docs.mirrors')->[0]{warning}, '1 other documents or images differ', 'no security warning';
+
 done_testing;
