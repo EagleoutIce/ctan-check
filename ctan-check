@@ -254,7 +254,11 @@ sub parallel {
 # Other lines are a message of the server, which can be kept.
 sub list {
     my ($url, $each, $message) = @_;
-    open my $fh, '-|', @RSYNC, qw(-rl8 --no-h --list-only), "$url/" or return;
+    my $pid = open my $fh, '-|' // return;
+    if (!$pid) {
+        open STDERR, '>&', \*STDOUT;    # for errors such as an unknown module
+        exec @RSYNC, qw(-rl8 --no-h --list-only), "$url/" or POSIX::_exit(1);
+    }
     while (<$fh>) {
         my ($type, $size, $time, $path) = /^([-dl])\S+ +(\d+) (\S+ \S+) (.*)/;
         if (!$type) { push @$message, $_ if $message; next }
@@ -452,6 +456,21 @@ sub compare {
         \@message
     );
     my $notice = notice(@message);
+    if (!$count && !$m->{tried}++) {
+
+        # A wrong path in the list of CTAN, such as CTAN for ctan: try other modules.
+        my ($root, $module) = $m->{rsync} =~ m{^(rsync://[^/]+)/([^/]+)};
+        my @modules;
+        list($root // '', sub { }, \@modules);
+        my @other = grep { /^(ctan|tex-archive)$/i && $_ ne $module } map { /^(\S+)\s/ } @modules;
+        for my $url (map { "$root/$_" } @other) {
+            my $found = compare({ %$m, rsync => $url });
+            next if !$found->{listed} || keys %{ $found->{delta} } >= @paths;
+            $found->{notice} = join '; ', "rsync works at $url instead of $m->{rsync}",
+                $found->{notice} || ();
+            return { %$found, rsync => $url };
+        }
+    }
     return { notice => $notice } unless $done && $count;
     vec($seen, $master{$_}[2], 1) or $delta{$_} = undef for @paths;
     my ($may_hash) = checksums($m->{rsync}, undef, 'timestamp');
@@ -462,7 +481,7 @@ sub compare {
 # Lines of a server message about moved paths or rules, as these may concern us.
 sub notice {
     my $text = join ' ', grep {
-        /\b(moved?|now (available|provided)|discontinued|deprecated|limit\w*|connections?|blocked|banned|abuse)\b/i
+        /^\@ERROR|\b(moved?|now (available|provided)|discontinued|deprecated|limit\w*|connections?|blocked|banned|abuse)\b/i
     } @_;
     return substr $text =~ s/\s+/ /gr =~ s/^ | $//gr, 0, 500;
 }
@@ -741,13 +760,14 @@ sub summary {
     );
     my $warning = join '; ',
         (
-        $modified                     ? "SECURITY: $modified modified files"        : (),
-        @failed                       ? 'not fully checked: ' . join(', ', @failed) : (),
-        $n{damaged}                   ? "$n{damaged} damaged files"                 : (),
-        $other                        ? "$other other documents or images differ"   : (),
-        $n{missing}                   ? "$n{missing} files missing"                 : (),
-        $n{old}                       ? "$n{old} old files"                         : (),
-        $lag ne '' && $lag >= $opt{g} ? "$lag hours behind"                         : (),
+        $modified                               ? "SECURITY: $modified modified files"        : (),
+        @failed                                 ? 'not fully checked: ' . join(', ', @failed) : (),
+        $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
+        $n{damaged}                             ? "$n{damaged} damaged files"                 : (),
+        $other                                  ? "$other other documents or images differ"   : (),
+        $n{missing}                             ? "$n{missing} files missing"                 : (),
+        $n{old}                                 ? "$n{old} old files"                         : (),
+        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                         : (),
         );
     my $files = grep { $_->[0] =~ /^\d/ } values %master;
     return {

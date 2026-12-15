@@ -81,7 +81,7 @@ my $http = HTTP::Daemon->new(LocalAddr => '127.0.0.1', Listen => 50) or die "no 
 my $port = 20_000 + int rand 10_000;
 open my $conf, '>', "$tmp/rsyncd.conf" or die $!;
 print {$conf} "use chroot = no\nmotd file = $tmp/motd\n[ctan]\npath = $www\n"
-    . "[refuse]\npath = $www\nrefuse options = checksum\n";
+    . "[refuse]\npath = $www\nrefuse options = checksum\n[tex-archive]\npath = $www/good\n";
 close $conf or die $!;
 
 sub background {
@@ -244,6 +244,11 @@ is_deeply [check('accepted', map { "$rsync/$_" } qw(hidden tampered))],
     [1, { hidden => 'OK 1 known', tampered => 'MODIFIED 1 bad' }], 'known differences';
 unlink "$tmp/known.csv";
 is read_csv('rsync.mirrors')->[-1]{notice}, 'The module pub was moved to ctan.', 'message of the server';
+
+# A wrong rsync path, where another module works.
+my $wrong = $rsync =~ s{ctan$}{CTAN}r;
+is_deeply [check('wrong', $wrong)], [0, { CTAN => 'OK' }], 'other rsync module';
+like read_csv('wrong.mirrors')->[0]{warning}, qr/^wrong rsync path, use .*tex-archive$/, 'wrong path warning';
 
 # Without rsync, every run downloads other files until all are verified.
 for my $want (3, 6, 7) {
