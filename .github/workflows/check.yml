@@ -4,11 +4,24 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Weekly. GitHub sends an e-mail only if a run fails, which is when a mirror
+  # serves modified files that are not in known.csv.
+  schedule:
+    - cron: '17 3 * * 1'
   workflow_dispatch:
     inputs:
       mirrors:
         description: Mirror URLs separated by spaces, or "all"
-        required: true
+        default: all
+      days:
+        description: Reuse results younger than this many days
+        default: "5"
+      files:
+        description: Files to download from each mirror without hashing on the server
+        default: "300"
+      gigabytes:
+        description: Hash at most this much per mirror and go on in the next run, 0 for all
+        default: "5"
 
 permissions:
   contents: read
@@ -18,37 +31,81 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck ctan-check test/run
-      - run: test/run
+      - run: >-
+          sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl
+          libhttp-daemon-perl libperl-critic-perl perltidy rsync gpgv
+      - run: prove t
+      - run: perlcritic ctan-check t
+      - run: podchecker ctan-check
+      - run: for f in ctan-check t/mirrors.t; do perltidy -st "$f" | diff "$f" -; done
 
   mirrors:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     needs: test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    runs-on: ubuntu-26.04
+    timeout-minutes: 350
+    env:
+      CTAN_CACHE: ${{ github.workspace }}/cache
     steps:
       - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl rsync gpgv
+      # Caches cannot be changed, so save a new one per run and restore the latest.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            cache/texlive.gpg
+            ctan-check.csv
+            ctan-check.evidence
+            mirrors.csv
+          key: results-v4-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: results-v4-
       - name: Check mirrors
         shell: bash
         env:
-          MIRRORS: ${{ inputs.mirrors }}
-          CTAN_CACHE: ${{ github.workspace }}/cache
+          MIRRORS: ${{ inputs.mirrors || 'all' }}
+          DAYS: ${{ inputs.days || '5' }}
+          FILES: ${{ inputs.files || '300' }}
+          GIGABYTES: ${{ inputs.gigabytes || '5' }}
+        # Stop in time to save the results. What is left is checked in the next run.
         run: |
           [[ $MIRRORS == all ]] && MIRRORS=-a
           read -ra args <<<"$MIRRORS"
-          ./ctan-check "${args[@]}" | tee report.tsv
+          set -o pipefail
+          status=0
+          timeout -s INT 300m ./ctan-check -d "$DAYS" -n "$FILES" -b "$GIGABYTES" "${args[@]}" 2>&1 |
+            tee ctan-check.log || status=$?
+          [[ $status == 124 ]] && status=0
+          exit "$status"
+      - uses: actions/cache/save@v6
+        if: always() && hashFiles('ctan-check.csv') != ''
+        with:
+          path: |
+            cache/texlive.gpg
+            ctan-check.csv
+            ctan-check.evidence
+            mirrors.csv
+          key: results-v4-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Summary
         if: always()
         run: |
-          { echo '```'; cat report.tsv; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo '```'
+            grep -E 'SECURITY|No modified|POSSIBLE|mirrors checked' ctan-check.log || echo 'no log'
+            echo '```'
+            echo '```'
+            cat mirrors.csv
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: report
+          name: results
           path: |
-            report.tsv
-            cache/evidence
+            ctan-check.csv
+            ctan-check.log
+            mirrors.csv
+            ctan-check.evidence
