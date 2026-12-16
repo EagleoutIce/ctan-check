@@ -100,14 +100,25 @@ jobs:
         run: |
           site/build ctan-check.csv mirrors.csv history _site
           cat _site/summary.md >>"$GITHUB_STEP_SUMMARY"
-          git add history
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-            commit -qm "data: run of $(date -u +%F)" || exit 0
-          for try in 1 2 3; do
-            git pull -q --rebase --autostash && git push -q && exit 0
-            sleep $((try * 30))
-          done
-          echo "::warning::could not add this run to history/"
+          # Commit in a separate work tree, so that the results here stay as they are.
+          # set -e does not work in a subshell before ||, hence the &&.
+          (
+            git config --global user.name github-actions &&
+              git config --global user.email github-actions@users.noreply.github.com &&
+              git fetch -q origin main &&
+              git worktree add -q --detach ../history-commit origin/main &&
+              cp history/*.csv ../history-commit/history/ &&
+              cd ../history-commit &&
+              git add history || exit 1
+            git diff --cached --quiet && exit 0
+            git commit -qm "data: run of $(date -u +%F)" || exit 1
+            for try in 1 2 3; do
+              git push -q origin HEAD:main && exit 0
+              sleep $((try * 30))
+              git fetch -q origin main && git rebase -q origin/main
+            done
+            exit 1
+          ) || echo "::warning::could not add this run to history/"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
