@@ -732,11 +732,10 @@ sub summary {
     my ($web, $rsync) = ($support->('web', $m->{answers}), $support->('rsync', $m->{listed}));
     $web = '' if $m->{is_partial};
     my $lag = $m->{lag} // '';
-    my $failed =
-           $m->{is_partial}
-        || "$web$rsync" =~ /failed/
-        || !$m->{copied}
-        || $web eq 'ok' && $m->{answers} <= @{ $m->{web_files} };
+
+    # Some failed downloads are normal. A broken rsync does not matter if HTTP(S) works.
+    my $few      = $web eq 'ok' && $m->{answers} < 0.9 * (@{ $m->{web_files} } + 1);
+    my $failed   = $m->{is_partial} || !$m->{copied} || $few;
     my $modified = 0;
     while ($m->{column} =~ /[bs]/g) { $modified++ if is_critical($paths[$-[0]]) }
     my $other = $n{bad} + $n{size} - $modified;
@@ -749,19 +748,18 @@ sub summary {
         : $n{missing}                              ? 'MISSING'
         : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
         : $failed                                  ? 'INCOMPLETE'
-        : $n{late}                                 ? 'PENDING'
         :                                            'OK';
     my @failed = (
-        $m->{is_partial}                 ? 'stopped before hashing' : (),
-        $rsync eq 'failed'               ? 'rsync failed'           : (),
-        $web eq 'failed'                 ? 'no answer over HTTP(S)' : (),
-        $m->{is_partial} || $m->{copied} ? ()                       : 'not all files could be hashed',
-        $web eq 'ok' && $m->{answers} <= @{ $m->{web_files} } ? 'some web requests failed' : (),
+        $m->{is_partial}                 ? 'stopped before hashing'   : (),
+        $web eq 'failed'                 ? 'no answer over HTTP(S)'   : (),
+        $m->{is_partial} || $m->{copied} ? ()                         : 'not all files could be hashed',
+        $few                             ? 'many web requests failed' : (),
     );
     my $warning = join '; ',
         (
         $modified                               ? "SECURITY: $modified modified files"        : (),
         @failed                                 ? 'not fully checked: ' . join(', ', @failed) : (),
+        $rsync eq 'failed'                      ? 'rsync does not work'                       : (),
         $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
         $n{damaged}                             ? "$n{damaged} damaged files"                 : (),
         $other                                  ? "$other other documents or images differ"   : (),
@@ -1254,6 +1252,8 @@ flock $lock, LOCK_EX | LOCK_NB or fail('another ctan-check is running');
 my @mirrors = select_mirrors();
 for my $m (grep { ($mirror{ $_->{name} }{notice} // '') =~ /\bbann/i && !$opt{f} } @mirrors) {
     note("skipping $m->{name}, it banned this address, see notice in $MIRRORS");
+    @{ $mirror{ $m->{name} } }{qw(status warning)} = ('SKIPPED', 'banned this address, see the notice');
+    write_mirrors();
 }
 @mirrors = grep { ($mirror{ $_->{name} }{notice} // '') !~ /\bbann/i || $opt{f} } @mirrors;
 my $since  = utc(time - 86400 * $opt{d});
@@ -1384,11 +1384,12 @@ Show this help.
 Prints one line per mirror: status, hours behind, files listed, files hashed,
 mirror, differences, time of the check. The status is one of
 
-    OK          no unexplained difference
-    PENDING     differs only in recently updated files
+    OK          no unexplained difference, files changed on the master in the
+                last day may still be missing
     OUTDATED    last sync is too old, or old versions of some files
     MISSING     lacks files it should have
-    INCOMPLETE  some requests failed
+    INCOMPLETE  the check was stopped, or many requests failed
+    SKIPPED     banned this address, not checked
     DOWN        nothing could be fetched
     DIFFERS     only documentation or pictures differ
     DAMAGED     serves broken archives

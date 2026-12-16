@@ -205,12 +205,12 @@ is_deeply [check('both', $down, map { "$web/$_,$rsync/$_" } @mirrors)],
     {
         down     => 'DOWN',
         extra    => 'OK 1 extra',
-        fresh    => 'PENDING 1 late',
+        fresh    => 'OK 1 late',
         future   => 'MODIFIED 1 bad',
         good     => 'OK',
         hidden   => 'MODIFIED 1 bad',
         huge     => 'MODIFIED 1 bad',
-        late     => 'PENDING 1 late',
+        late     => 'OK 1 late',
         link     => 'MODIFIED 1 bad',
         missing  => 'MISSING 1 missing',
         nostamp  => 'MODIFIED 1 bad',
@@ -339,8 +339,9 @@ is_deeply [@{ $status{down} }{qw(web_check rsync_check)}], [qw(failed failed)],
 # Warnings
 is $rows->[0]{problem}, 'SECURITY', 'modified files come first';
 my $first = read_csv('both.mirrors')->[0];
-like $first->{warning},      qr/^SECURITY: 1 modified files/,                 'modified mirrors come first';
-like $status{down}{warning}, qr/^not fully checked: rsync failed, no answer/, 'failures give a warning';
+like $first->{warning}, qr/^SECURITY: 1 modified files/, 'modified mirrors come first';
+like $status{down}{warning}, qr/^not fully checked: no answer over HTTP\(S\); rsync does not work$/,
+    'failures give a warning';
 is_deeply [@{ $status{good} }{qw(warning verified)}], ['', '100.00%'], 'no warning for a good mirror';
 
 # Details of differences
@@ -400,6 +401,7 @@ open my $ban, '>', "$tmp/banned.mirrors.csv" or die $!;
 print {$ban} "web,rsync,official,protocols,notice\n$web/good,$rsync/good,no,http+rsync,We banned you\n";
 close $ban or die $!;
 is_deeply [check('banned', "$rsync/good")], [0, {}], 'banned';
+is read_csv('banned.mirrors')->[0]{status}, 'SKIPPED', 'banned mirrors are skipped';
 
 # Columns of mirrors that are gone from the list stay, and old files can be read.
 {

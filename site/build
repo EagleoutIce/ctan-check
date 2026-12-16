@@ -34,7 +34,7 @@ my %reason = (
     link    => 'a link instead of a file, or the other way round',
 );
 my $critical = 'TeX reads such files or they run code, so this could be an attack';
-my @order    = (qw(MODIFIED DAMAGED DIFFERS INCOMPLETE DOWN MISSING OUTDATED PENDING), 'not checked', 'OK');
+my @order    = (qw(MODIFIED DAMAGED DIFFERS INCOMPLETE DOWN MISSING OUTDATED SKIPPED), 'not checked', 'OK');
 
 sub key { return $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr }
 
@@ -313,12 +313,13 @@ copy, and it is not an older version. This could be an attack.</dd>
 <dt class="DAMAGED">DAMAGED</dt><dd>Archives that fail their own checksums, while the master's copies
 are fine: the copy broke on the way or on disk. Users get broken files, but it is no attack.</dd>
 <dt class="DIFFERS">DIFFERS</dt><dd>Documentation or pictures differ.</dd>
-<dt>INCOMPLETE</dt><dd>Not all checks worked, see the warning.</dd>
+<dt>INCOMPLETE</dt><dd>The check was stopped, or many requests failed, see the warning.</dd>
 <dt>DOWN</dt><dd>Neither HTTP(S) nor rsync answered.</dd>
 <dt class="MISSING">MISSING</dt><dd>Files of the master are missing.</dd>
 <dt class="OUTDATED">OUTDATED</dt><dd>The mirror is behind, or serves older versions of files.</dd>
-<dt class="PENDING">PENDING</dt><dd>Only files that changed on the master in the last day differ.</dd>
-<dt class="OK">OK</dt><dd>All checked files are the same as on the master.</dd>
+<dt class="SKIPPED">SKIPPED</dt><dd>The mirror banned this address, so it is not checked. See the notice.</dd>
+<dt class="OK">OK</dt><dd>All checked files are the same as on the master. Files that changed on the master
+in the last day may still be missing, mirrors sync at most a few times a day.</dd>
 </dl>
 </details>
 <p>Click a status for the files and the history, and a column title to sort. Status sorts by kind.
