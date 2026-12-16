@@ -1,0 +1,84 @@
+#!/usr/bin/env perl
+# Build the results page from a small example and check what it shows.
+use v5.26;
+use warnings;
+use Cwd               qw(abs_path);
+use File::Basename    qw(dirname);
+use File::Path        qw(make_path);
+use File::Temp        qw(tempdir);
+use IO::Compress::Zip qw(zip $ZipError :zip_method);
+use Test::More;
+
+my $root = abs_path(dirname(__FILE__) . '/..');
+my $tmp  = tempdir(CLEANUP => 1);
+my $bad  = 'https://bad.example/ctan';
+my $ok   = 'https://ok.example/ctan';
+
+sub spew {
+    my ($file, $text) = @_;
+    make_path(dirname("$tmp/$file"));
+    open my $fh, '>:raw', "$tmp/$file" or die $!;
+    print {$fh} $text;
+    close $fh or die $!;
+    return;
+}
+
+sub slurp {
+    open my $fh, '<', "$tmp/$_[0]" or return '';
+    local $/;
+    return scalar <$fh>;
+}
+
+# A changed style file and a zip file with a broken member.
+spew('ctan-check.evidence/master/c/a.sty',                 "\\def\\a{1}\n");
+spew('ctan-check.evidence/bad.example_ctan/rsync/c/a.sty', "\\def\\a{2}\n");
+my $data = 'x' x 5000;
+zip \$data => "$tmp/ctan-check.evidence/master/c/b.zip",
+    Name   => 'b.txt',
+    Method => ZIP_CM_STORE
+    or die $ZipError;
+my $zip = slurp('ctan-check.evidence/master/c/b.zip');
+substr($zip, 100, 4) = 'XXXX';
+spew('ctan-check.evidence/bad.example_ctan/rsync/c/b.zip', $zip);
+
+spew('ctan-check.csv', <<"END");
+path,size,modified,md5,problem,differs,$bad,$ok
+c/a.sty,10,2026/01/01 00:00:00,abc,SECURITY,1,bad size=10 time=2026/01/02 00:00:00 md5=def,hash
+c/b.zip,99,2026/01/01 00:00:00,abc,check,1,"damaged fails its own check, size=99",hash
+c/c.sty,10,2026/01/01 00:00:00,abc,,0,hash,hash
+END
+spew('mirrors.csv', <<"END");
+web,rsync,official,protocols,checked,status,warning,verified,web_check,rsync_check,server_hash,hours_behind,listed,hashed,differences,notice
+$bad,rsync://bad.example/ctan,yes,https+rsync,2026-01-02T03:04:05Z,MODIFIED,SECURITY: 1 modified files,50.00%,ok,ok,ok,1,3,1,1 bad; 1 damaged,
+$ok,,yes,https,2026-01-02T03:04:05Z,OK,,100.00%,ok,,no,0,0,3,,
+END
+
+is
+    system($^X, "$root/site/build", '-r', map({ "$tmp/$_" } qw(ctan-check.csv mirrors.csv history)),
+    "$tmp/site"),
+    0,
+    'build';
+like slurp('site/index.html'), qr/A check is running.*MODIFIED.*bad\.example.*OK.*ok\.example/s,
+    'mirror list';
+like slurp('site/index.html'), qr/<summary>Status descriptions<\/summary>/, 'status descriptions';
+my $page = slurp('site/mirror/bad.example_ctan.html');
+like $page, qr/SECURITY.*c\/a\.sty.*could be an attack/s,  'reason of a modified file';
+like $page, qr/check.*c\/b\.zip.*fails its own checksum/s, 'reason of a damaged file';
+like slurp('site/diff/bad.example_ctan_c_a.sty.txt'), qr/^-\\def\\a\{1\}\n\+\\def\\a\{2\}$/m, 'diff of text';
+like slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/differ in 1 regions.*bad CRC/s, 'diff of a zip file';
+like slurp('site/summary.md'),              qr/Possible attacks.*bad\.example/s, 'summary';
+like slurp('history/2026-01-02.csv'),       qr/^mirror,status/,                  'history of mirrors';
+like slurp('history/2026-01-02-files.csv'), qr/c\/a\.sty.*\n.*c\/b\.zip/,        'history of findings';
+ok -f "$tmp/site/history/index.html", 'list of earlier runs';
+
+# The status since the first run that had it.
+my $later = slurp('mirrors.csv') =~ s/2026-01-02T/2026-01-09T/gr =~ s/,OK,/,DOWN,/r;
+spew('later.csv', $later);
+is system($^X, "$root/site/build", map({ "$tmp/$_" } qw(ctan-check.csv later.csv history)), "$tmp/site"), 0,
+    'build a later run';
+like slurp('site/index.html'), qr/MODIFIED<\/a><\/td><td>2026-01-02<.*DOWN<\/a><\/td><td>2026-01-09</s,
+    'status since';
+like slurp('site/mirror/bad.example_ctan.html'), qr/MODIFIED since 2026-01-02, tracked since 2026-01-02/,
+    'status since on the mirror page';
+
+done_testing;
