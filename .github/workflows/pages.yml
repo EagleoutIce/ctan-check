@@ -38,7 +38,16 @@ jobs:
             mirrors.csv
           key: results-v4-${{ github.run_id }}-pages
           restore-keys: results-v4-
-      - run: site/build ${{ inputs.running && '-r' || '' }} ctan-check.csv mirrors.csv history _site
+      # Mark the page while a check runs, also when a push deploys it.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNING: ${{ inputs.running }}
+        run: |
+          others=$(gh run list -w check.yml -s in_progress --json event,databaseId \
+            -q "[.[] | select(.event != \"push\" and .event != \"pull_request\" and .databaseId != ${{ github.run_id }})] | length")
+          flag=
+          [[ $RUNNING == true || $others != 0 ]] && flag=-r
+          site/build $flag ctan-check.csv mirrors.csv history _site
       # A run can deploy twice, so the artifacts need their own names.
       - uses: actions/upload-pages-artifact@v5
         with:
