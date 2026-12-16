@@ -10,3 +10,8 @@ td:first-child { white-space: nowrap; }
 .small { color: #666; font-size: 12px; }
 .running { background: #ffd; border: 1px solid #cc8; padding: 6px; }
 .reason { display: block; min-width: 16em; }
+th[data-sort=up]::after { content: " \25B2"; }
+th[data-sort=down]::after { content: " \25BC"; }
+dl { display: grid; grid-template-columns: max-content auto; gap: 2px 12px; }
+dt { font-weight: bold; }
+dd { margin: 0; }

@@ -11,6 +11,10 @@ jobs:
   pages:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    # Two deployments at once make one fail.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       contents: read
       pages: write

@@ -32,7 +32,7 @@ my %reason = (
     link    => 'a link instead of a file, or the other way round',
 );
 my $critical = 'TeX reads such files or they run code, so this could be an attack';
-my @order    = (qw(MODIFIED DAMAGED DIFFERS INCOMPLETE DOWN MISSING OUTDATED PENDING OK), 'not checked');
+my @order    = (qw(MODIFIED DAMAGED DIFFERS INCOMPLETE DOWN MISSING OUTDATED PENDING), 'not checked', 'OK');
 
 sub key { return $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr }
 
@@ -128,7 +128,8 @@ $_->{status} ||= 'not checked' for @$list;
 my @list = sort { $rank{ $a->{status} } <=> $rank{ $b->{status} } } @$list;
 my %count;
 $count{ $_->{status} }++ for @list;
-my $counts = join ', ', map { "$count{$_} $_" } grep { $count{$_} } @order;
+my @counts = map { "$count{$_} $_" } grep { $count{$_} } @order;
+my $counts = join ', ', map { /^\d+ (.*)/; qq(<span class="$1">$_</span>) } @counts;
 my $last   = (sort map { $_->{checked} } @list)[-1] // '';
 
 # Add this run to the history.
@@ -183,7 +184,7 @@ for my $m (@list) {
         $why .= ". $critical"             if $problem eq 'SECURITY';
         my $diff = diff($name, $path);
         [
-            qq(<span class="$problem">$problem</span>),
+            qq(<span class="$problem" data-key="@{[$problem eq 'SECURITY' ? 0 : 1]}">$problem</span>),
             html($path),
             qq(<span class="reason">) . html($why) . "</span>",
             html("size=$size time=$time" . ($md5 && " md5=$md5")),
@@ -196,9 +197,15 @@ for my $m (@list) {
 <p><a href="../">All mirrors</a></p>
 <p>@{[html($m->{status})]}: @{[html($m->{warning} || 'no warnings')]}. Checked over: @{[checked($m) =~ s/<br>/, /gr]}.
 Tracked since @{[$since{$name} // 'today']}.</p>
-<p class="small">SECURITY: a file that TeX reads or that runs code differs from the master's copy, and
-it is not an older version. check: older, missing, broken, minor or known differences. The diff compares
-the copy from the mirror with the master's copy at the time of the check. Click a column title to sort.</p>
+<dl>
+<dt class="SECURITY">SECURITY</dt><dd>A file that TeX reads or that runs code differs from the master's
+copy, and it is not an older version. This could be an attack.</dd>
+<dt class="check">check</dt><dd>An older, missing, broken or extra file, or a difference that is harmless
+(only dates or line endings) or was looked at before.</dd>
+<dt>Master, Mirror</dt><dd>Size, time and MD5 of the file on each.</dd>
+<dt>Diff</dt><dd>The mirror's copy against the master's copy at the time of the check.</dd>
+</dl>
+<p>Click a column title to sort.</p>
 END
         ['Files that differ', [qw(Problem File Reason Master Mirror Diff)], @rows],
         [
@@ -231,12 +238,22 @@ page(
 Next check: @{[strftime('%Y-%m-%d %H:%M UTC', gmtime $next)]}. Data: <a href="mirrors.csv">mirrors.csv</a>,
 <a href="history/">earlier runs</a>.</p>
 <p>$counts</p>
-<p class="small">MODIFIED: a file that TeX reads or that runs code differs from the master's copy, and it
-is not an older version. That could be an attack. DAMAGED: broken archives. DIFFERS: documentation or
-pictures differ. OUTDATED and MISSING: the mirror is behind. PENDING: the master changed in the last day.
-Verified: share of all files whose content was compared. Mirrors whose server does not hash files for us
-can only be checked with some downloads per week. Click a status for the files and the history, and a
-column title to sort.</p>
+<dl>
+<dt class="MODIFIED">MODIFIED</dt><dd>A file that TeX reads or that runs code differs from the master's
+copy, and it is not an older version. This could be an attack.</dd>
+<dt class="DAMAGED">DAMAGED</dt><dd>Broken archives, while the master's copies are fine.</dd>
+<dt class="DIFFERS">DIFFERS</dt><dd>Documentation or pictures differ.</dd>
+<dt>INCOMPLETE</dt><dd>Not all checks worked, see the warning.</dd>
+<dt>DOWN</dt><dd>Neither HTTP(S) nor rsync answered.</dd>
+<dt class="MISSING">MISSING</dt><dd>Files of the master are missing.</dd>
+<dt class="OUTDATED">OUTDATED</dt><dd>The mirror is behind, or serves older versions of files.</dd>
+<dt>PENDING</dt><dd>Only files that changed on the master in the last day differ.</dd>
+<dt class="OK">OK</dt><dd>All checked files are the same as on the master.</dd>
+<dt>Checked over</dt><dd>Whether HTTP(S) and rsync worked, and whether the server hashed all files for
+us. Other mirrors can only be checked with some downloads per week.</dd>
+<dt>Verified</dt><dd>Share of all files whose content was compared.</dd>
+</dl>
+<p>Click a status for the files and the history, and a column title to sort; Status sorts by kind.</p>
 END
     [
         '',
@@ -247,12 +264,14 @@ END
         map {
             my $name = $_->{web} || $_->{rsync};
             [
-                qq(<a class="$_->{status}" href="mirror/) . key($name) . qq(.html">$_->{status}</a>),
+                qq(<a class="$_->{status}" data-key="$rank{ $_->{status} }" href="mirror/)
+                    . key($name)
+                    . qq(.html">$_->{status}</a>),
                 anchor($name, $name),
                 checked($_),
                 map({ html($_) } @$_{qw(official hours_behind verified)}),
                 html($since{$name}),
-                html($_->{warning}),
+                q(<span class="reason">) . html($_->{warning}) . q(</span>),
                 '<span class="small">' . html($_->{notice}) . '</span>'
             ]
         } @list
@@ -293,5 +312,5 @@ write_file(
         '',
         '')
     : "No modified files found.\n\n",
-    "$counts\n"
+    join(', ', @counts) . "\n"
 );
