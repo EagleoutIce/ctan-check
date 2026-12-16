@@ -61,6 +61,8 @@ is
 like slurp('site/index.html'), qr/A check is running.*MODIFIED.*bad\.example.*OK.*ok\.example/s,
     'mirror list';
 like slurp('site/index.html'), qr/<summary>Status descriptions<\/summary>/, 'status descriptions';
+like slurp('site/index.html'), qr/data-only="Official".*<\/table>\n<p><button data-download="mirrors\.csv"/s,
+    'filter and download';
 my $page = slurp('site/mirror/bad.example_ctan.html');
 like $page, qr/SECURITY.*c\/a\.sty.*could be an attack/s,  'reason of a modified file';
 like $page, qr/check.*c\/b\.zip.*fails its own checksum/s, 'reason of a damaged file';

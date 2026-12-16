@@ -17,7 +17,7 @@ my ($results, $mirrors, $history, $out) = @ARGV;
 die "usage: $0 [-r] ctan-check.csv mirrors.csv history directory\n" if !$out;
 my $evidence = $results =~ s/\.csv$//r . '.evidence';
 make_path("$out/mirror", "$out/diff", "$out/history", $history);
-copy("$RealBin/$_", "$out/$_")          or die "$_: $!" for qw(style.css sort.js);
+copy("$RealBin/$_", "$out/$_")          or die "$_: $!" for qw(style.css table.js);
 copy($mirrors,      "$out/mirrors.csv") or die "$mirrors: $!";
 
 my %reason = (
@@ -65,7 +65,7 @@ sub page {
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
 <title>@{[html($title)]}</title>
 <link rel="stylesheet" href="${up}style.css">
-<script src="${up}sort.js" defer></script>
+<script src="${up}table.js" defer></script>
 </head>
 <body>
 <h1>@{[html($title)]}</h1>
@@ -87,7 +87,9 @@ sub table {
                 . "</tr>\n"
         } @rows
         ),
-        "</table>\n";
+        "</table>\n",
+        '<p><button data-download="' . lc($caption || 'mirrors') =~
+        s/\W+/-/gr . '.csv">Download this table as CSV</button></p>' . "\n";
 }
 
 # What differs between the kept copy and the master's copy: a unified diff of
@@ -319,7 +321,8 @@ are fine: the copy broke on the way or on disk. Users get broken files, but it i
 <dt class="OK">OK</dt><dd>All checked files are the same as on the master.</dd>
 </dl>
 </details>
-<p>Click a status for the files and the history, and a column title to sort; Status sorts by kind.</p>
+<p>Click a status for the files and the history, and a column title to sort; Status sorts by kind.
+<label><input type="checkbox" data-only="Official"> Only official mirrors</label></p>
 END
     [
         '',
