@@ -132,7 +132,8 @@ my @counts = map { "$count{$_} $_" } grep { $count{$_} } @order;
 my $counts = join ', ', map { /^\d+ (.*)/; qq(<span class="$1">$_</span>) } @counts;
 my $last   = (sort map { $_->{checked} } @list)[-1] // '';
 
-# Add this run to the history.
+# Add this run to the history. Older, missing and moved files are only counted,
+# to keep it small.
 my @MIRROR = qw(mirror status checked verified hashed hours_behind differences warning);
 if ($last =~ /^([\d-]+)/) {
     Text::CSV::csv(
@@ -149,7 +150,7 @@ if ($last =~ /^([\d-]+)/) {
         in => [
             map {
                 my $m = $_;
-                map { [$m, @$_] } @{ $found{$m} }
+                map { [$m, @$_] } grep { $_->[5] !~ /^(old|missing|time|extra|link)$/ } @{ $found{$m} }
             } sort keys %found
         ],
         out     => "$history/$1-files.csv",

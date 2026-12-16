@@ -100,7 +100,7 @@ jobs:
           cat _site/summary.md >>"$GITHUB_STEP_SUMMARY"
           git add history
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-            commit -qm "data: run of $(date -u +%F)" && git pull -q --rebase && git push -q || true
+            commit -qm "data: run of $(date -u +%F)" && git pull -q --rebase --autostash && git push -q || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
