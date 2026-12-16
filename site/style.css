@@ -5,7 +5,12 @@ th { background: #f4f4f4; cursor: pointer; }
 td { overflow-wrap: break-word; }
 td:first-child { white-space: nowrap; }
 .MODIFIED, .SECURITY { color: #b00; font-weight: bold; }
-.DAMAGED, .MISSING, .OUTDATED, .DIFFERS, .check { color: #a60; }
+.DAMAGED { color: #c40; }
+.DIFFERS, .check { color: #d70; }
+.MISSING { color: #a50; }
+.OUTDATED { color: #c80; }
+.PENDING { color: #888; }
+summary { cursor: pointer; margin-bottom: 6px; }
 .OK { color: #070; }
 .small { color: #666; font-size: 12px; }
 .running { background: #ffd; border: 1px solid #cc8; padding: 6px; }

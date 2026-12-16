@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref_name }}
-      - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl
+      - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl unzip
       - uses: actions/cache/restore@v6
         with:
           path: |

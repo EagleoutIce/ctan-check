@@ -8,6 +8,7 @@ use warnings;
 use File::Copy qw(copy);
 use File::Path qw(make_path);
 use FindBin    qw($RealBin);
+use List::Util qw(max min);
 use POSIX      qw(strftime);
 use Text::CSV;
 
@@ -22,7 +23,8 @@ copy($mirrors,      "$out/mirrors.csv") or die "$mirrors: $!";
 my %reason = (
     bad     => 'other content than on the master, and not an older version',
     size    => 'other size than on the master, and not an older version',
-    damaged => 'a broken archive, the copy on the master is fine',
+    damaged =>
+        'the archive fails its own checksum while the master\'s copy is fine: the copy broke on the way or on disk, see the diff',
     minor   => 'differs only in',
     known   => 'a difference that was looked at, see known.csv',
     old     => 'an older version',
@@ -88,22 +90,80 @@ sub table {
         "</table>\n";
 }
 
-# A unified diff of the kept copy against the master's copy, if both are text.
+# What differs between the kept copy and the master's copy: a unified diff of
+# text, else the byte ranges that differ with a hex dump of the first, and for
+# zip files the members that fail their check or differ.
 sub diff {
     my ($mirror, $path) = @_;
     my ($copy) = grep { -f } map { "$evidence/" . key($mirror) . "/$_/$path" } qw(rsync web);
     my $ours = "$evidence/master/$path";
     return '' if !$copy || !-f $ours;
     my $file = 'diff/' . key("$mirror/$path") . '.txt';
-    my $text = '';
-    if (-T $copy && -T $ours) {
-        open my $diff, '-|', qw(diff -u --label), "master/$path", '--label', "mirror/$path", $ours, $copy
-            or die "diff: $!";
-        $text = join '', <$diff>;
-    }
-    write_file($file, $text || sprintf "binary files differ: master %d bytes, mirror %d bytes\n",
-        -s $ours, -s $copy);
+    my $text =
+        -T $copy && -T $ours
+        ? command(qw(diff -u --label), "master/$path", '--label', "mirror/$path", $ours, $copy)
+        : '';
+    $text ||= bytes($ours, $copy) . ($path =~ /\.zip$/i ? zip($ours, $copy) : '');
+    write_file($file, $text);
     return $file;
+}
+
+sub command {
+    open my $fh, '-|', @_ or die "$_[0]: $!";
+    return join '', <$fh>;
+}
+
+sub slurp {
+    open my $fh, '<:raw', $_[0] or die "$_[0]: $!";
+    local $/;
+    return scalar <$fh>;
+}
+
+# Regions of differing bytes. Differences less than 64 bytes apart are one region.
+sub bytes {
+    my ($a, $b) = map { slurp($_) } @_;
+    my $xor = ($a ^ $b) =~ s/[^\0]/\x01/gr;
+    my @ranges;
+    while ($xor =~ /\x01[\x01\0]{0,63}(?=\x01)|\x01/g) {
+        if (@ranges && $-[0] <= $ranges[-1][0] + $ranges[-1][1]) { $ranges[-1][1] = $+[0] - $ranges[-1][0] }
+        else                                                     { push @ranges, [$-[0], $+[0] - $-[0]] }
+    }
+    my $text = sprintf "Binary file. Master %d bytes, mirror %d bytes. %d bytes differ in %d regions.\n",
+        length $a, length $b, ($xor =~ tr/\x01//), scalar @ranges;
+    $text .= sprintf "Different from byte %d on, as the sizes differ.\n", min(length $a, length $b)
+        if length $a != length $b;
+    $text .=
+          'Regions (first byte, length): '
+        . join(', ', map { "$_->[0], $_->[1]" } @ranges[0 .. min(19, $#ranges)])
+        . (@ranges > 20 ? ' ...' : '') . "\n"
+        if @ranges;
+    if (my ($at) = map { $_->[0] } @ranges) {
+        my $from = max(0, $at - 16) & ~15;
+        for ([master => $a], [mirror => $b]) {
+            $text .= "\n$_->[0] from byte $from:\n";
+            for (my $o = $from; $o < $from + 64 && $o < length $_->[1]; $o += 16) {
+                my $row = substr $_->[1], $o, 16;
+                $text .= sprintf "%08x  %-48s %s\n", $o,
+                    join(' ', map { sprintf '%02x', ord } split //, $row),
+                    $row =~ tr/\x20-\x7e/./cr;
+            }
+        }
+    }
+    return $text;
+}
+
+# Members of two zip files with other checksums, and what unzip -t says of the mirror's.
+sub zip {
+    my ($ours, $theirs) = @_;
+    my ($m,    $t) = map { +{ reverse command(qw(unzip -lv), $_) =~ /\s([0-9a-f]{8})\s+(\S.*)$/mg } } $ours,
+        $theirs;
+    my %all    = (%$m, %$t);
+    my @differ = grep { ($m->{$_} // '') ne ($t->{$_} // '') } sort keys %all;
+    my $test   = command(qw(unzip -tq), $theirs) =~ s/\Q$theirs\E/the mirror's copy/gr;
+    return
+          "\nMembers with other checksums in the zip directory than on the master: "
+        . (join(', ', @differ) || 'none')
+        . "\nunzip -t of the mirror's copy:\n$test";
 }
 
 # Findings per mirror.
@@ -239,21 +299,21 @@ page(
 Next check: @{[strftime('%Y-%m-%d %H:%M UTC', gmtime $next)]}. Data: <a href="mirrors.csv">mirrors.csv</a>,
 <a href="history/">earlier runs</a>.</p>
 <p>$counts</p>
+<details><summary>What the statuses mean</summary>
 <dl>
 <dt class="MODIFIED">MODIFIED</dt><dd>A file that TeX reads or that runs code differs from the master's
 copy, and it is not an older version. This could be an attack.</dd>
-<dt class="DAMAGED">DAMAGED</dt><dd>Broken archives, while the master's copies are fine.</dd>
+<dt class="DAMAGED">DAMAGED</dt><dd>Archives that fail their own checksums, while the master's copies
+are fine: the copy broke on the way or on disk. Users get broken files, but it is no attack.</dd>
 <dt class="DIFFERS">DIFFERS</dt><dd>Documentation or pictures differ.</dd>
 <dt>INCOMPLETE</dt><dd>Not all checks worked, see the warning.</dd>
 <dt>DOWN</dt><dd>Neither HTTP(S) nor rsync answered.</dd>
 <dt class="MISSING">MISSING</dt><dd>Files of the master are missing.</dd>
 <dt class="OUTDATED">OUTDATED</dt><dd>The mirror is behind, or serves older versions of files.</dd>
-<dt>PENDING</dt><dd>Only files that changed on the master in the last day differ.</dd>
+<dt class="PENDING">PENDING</dt><dd>Only files that changed on the master in the last day differ.</dd>
 <dt class="OK">OK</dt><dd>All checked files are the same as on the master.</dd>
-<dt>Checked over</dt><dd>Whether HTTP(S) and rsync worked, and whether the server hashed all files for
-us. Other mirrors can only be checked with some downloads per week.</dd>
-<dt>Verified</dt><dd>Share of all files whose content was compared.</dd>
 </dl>
+</details>
 <p>Click a status for the files and the history, and a column title to sort; Status sorts by kind.</p>
 END
     [

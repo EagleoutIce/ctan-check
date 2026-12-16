@@ -55,7 +55,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl rsync gpgv
+      - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl rsync gpgv unzip
       # Caches cannot be changed, so save a new one per run and restore the latest.
       - uses: actions/cache/restore@v6
         with:
