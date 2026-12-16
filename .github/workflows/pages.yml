@@ -16,6 +16,7 @@ jobs:
       group: pages
       cancel-in-progress: false
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
@@ -38,6 +39,11 @@ jobs:
           key: results-v4-${{ github.run_id }}-pages
           restore-keys: results-v4-
       - run: site/build ${{ inputs.running && '-r' || '' }} ctan-check.csv mirrors.csv history _site
+      # A run can deploy twice, so the artifacts need their own names.
       - uses: actions/upload-pages-artifact@v5
+        with:
+          name: pages-${{ inputs.running && 'running' || 'results' }}
       - id: deploy
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: pages-${{ inputs.running && 'running' || 'results' }}

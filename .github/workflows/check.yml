@@ -119,6 +119,7 @@ jobs:
     with:
       running: true
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
@@ -128,6 +129,7 @@ jobs:
     needs: [test, mirrors]
     uses: ./.github/workflows/pages.yml
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
