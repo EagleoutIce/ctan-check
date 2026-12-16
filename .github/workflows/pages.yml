@@ -22,7 +22,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.first.outputs.page_url || steps.deploy.outputs.page_url }}
     steps:
       # The latest commit, with the history of this run.
       - uses: actions/checkout@v7
@@ -52,7 +52,16 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           name: pages-${{ inputs.running && 'running' || 'results' }}
+      # Right after the upload, the artifact is sometimes not found yet.
+      - id: first
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: pages-${{ inputs.running && 'running' || 'results' }}
+      - if: steps.first.outcome == 'failure'
+        run: sleep 60
       - id: deploy
+        if: steps.first.outcome == 'failure'
         uses: actions/deploy-pages@v5
         with:
           artifact_name: pages-${{ inputs.running && 'running' || 'results' }}
