@@ -108,8 +108,9 @@ sub diff {
     return $file;
 }
 
+# The output of a command, or nothing if it cannot run.
 sub command {
-    open my $fh, '-|', @_ or die "$_[0]: $!";
+    open my $fh, '-|', @_ or return '';
     return join '', <$fh>;
 }
 
@@ -218,13 +219,17 @@ if ($last =~ /^([\d-]+)/) {
     );
 }
 
-# Results of each mirror in earlier runs.
-my (%past, %since);
+# Results of each mirror in earlier runs, when it was first checked, and since
+# when it has its status.
+my (%past, %since, %status, %status_since);
 for my $file (sort glob "\Q$history\E/*.csv") {
     copy($file, "$out/history/")             or die "$file: $!";
     my ($date) = $file =~ m{/([\d-]+)\.csv$} or next;
     for my $row (@{ Text::CSV::csv(in => $file, headers => 'auto', decode_utf8 => 0) }) {
-        $since{ $row->{mirror} } //= $date;
+        my $name = $row->{mirror};
+        $since{$name} //= $date;
+        $status_since{$name} = $date if ($status{$name} // '') ne $row->{status};
+        $status{$name}       = $row->{status};
         unshift @{ $past{ $row->{mirror} } },
             [
             qq(<span class="$row->{status}">$row->{status}</span>),
@@ -257,7 +262,7 @@ for my $m (@list) {
         'mirror/' . key($name) . '.html', $name, <<"END",
 <p><a href="../">All mirrors</a></p>
 <p>@{[html($m->{status})]}: @{[html($m->{warning} || 'no warnings')]}. Checked over: @{[checked($m) =~ s/<br>/, /gr]}.
-Tracked since @{[$since{$name} // 'today']}.</p>
+@{[html($m->{status})]} since @{[$status_since{$name} // 'today']}, tracked since @{[$since{$name} // 'today']}.</p>
 <dl>
 <dt class="SECURITY">SECURITY</dt><dd>A file that TeX reads or that runs code differs from the master's
 copy, and it is not an older version. This could be an attack.</dd>
@@ -299,7 +304,7 @@ page(
 Next check: @{[strftime('%Y-%m-%d %H:%M UTC', gmtime $next)]}. Data: <a href="mirrors.csv">mirrors.csv</a>,
 <a href="history/">earlier runs</a>.</p>
 <p>$counts</p>
-<details><summary>What the statuses mean</summary>
+<details><summary>Status descriptions</summary>
 <dl>
 <dt class="MODIFIED">MODIFIED</dt><dd>A file that TeX reads or that runs code differs from the master's
 copy, and it is not an older version. This could be an attack.</dd>
@@ -319,8 +324,8 @@ END
     [
         '',
         [
-            'Status', 'Mirror',  'Checked over', 'Official', 'Hours behind', 'Verified',
-            'Since',  'Warning', 'Notice'
+            'Status',   'Since',   'Mirror', 'Checked over', 'Official', 'Hours behind',
+            'Verified', 'Warning', 'Notice'
         ],
         map {
             my $name = $_->{web} || $_->{rsync};
@@ -328,10 +333,10 @@ END
                 qq(<a class="$_->{status}" data-key="$rank{ $_->{status} }" href="mirror/)
                     . key($name)
                     . qq(.html">$_->{status}</a>),
+                html($status_since{$name}),
                 anchor($name, $name),
                 checked($_),
                 map({ html($_) } @$_{qw(official hours_behind verified)}),
-                html($since{$name}),
                 q(<span class="reason">) . html($_->{warning}) . q(</span>),
                 '<span class="small">' . html($_->{notice}) . '</span>'
             ]
