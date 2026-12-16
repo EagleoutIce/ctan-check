@@ -321,7 +321,7 @@ are fine: the copy broke on the way or on disk. Users get broken files, but it i
 <dt class="OK">OK</dt><dd>All checked files are the same as on the master.</dd>
 </dl>
 </details>
-<p>Click a status for the files and the history, and a column title to sort; Status sorts by kind.
+<p>Click a status for the files and the history, and a column title to sort. Status sorts by kind.
 <label><input type="checkbox" data-only="Official"> Only official mirrors</label></p>
 END
     [
