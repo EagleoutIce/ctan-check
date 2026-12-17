@@ -1,8 +1,8 @@
 mirror,status,checked,verified,hashed,hours_behind,differences,warning
-https://mirrors.zju.edu.cn/ctan,MODIFIED,2026-12-17T15:30:53Z,0.02%,82,1,"1 bad; 6 damaged","SECURITY: 1 modified file; not fully checked: many web requests failed; 6 damaged files"
-https://ctan.gonzaleztroyano.es,DAMAGED,2026-12-17T15:29:43Z,1.52%,5529,13,"13 damaged; 3 late","13 damaged files"
-https://mirrors.ucr.ac.cr/CTAN,DAMAGED,2026-12-17T15:29:42Z,1.45%,5270,15,"6 damaged","6 damaged files"
-https://mirror.lyrahosting.com/CTAN,DIFFERS,2026-12-17T10:13:19Z,99.92%,362630,19,"74 bad; 4 old; 155 late; 7 link; 37 known; 2 minor","74 other documents or images differ; 4 old files"
+https://mirrors.zju.edu.cn/ctan,MODIFIED,2026-12-17T16:34:24Z,0.06%,220,0,"1 bad","SECURITY: 1 modified file; not fully checked: many web requests failed"
+https://ctan.gonzaleztroyano.es,DAMAGED,2026-12-17T16:33:11Z,1.79%,6522,14,"6 damaged; 1 late","6 damaged files"
+https://mirrors.ucr.ac.cr/CTAN,DAMAGED,2026-12-17T16:04:59Z,1.72%,6266,16,"1 damaged; 3 late","1 damaged file"
+https://mirror.lyrahosting.com/CTAN,DIFFERS,2026-12-17T16:34:25Z,99.95%,362739,2,"62 bad; 12 docs; 36 late; 7 link; 37 known; 2 minor","74 other documents or images differ"
 https://ctan.crest.fr/tex-archive,MISSING,2026-12-17T10:00:53Z,1.05%,3819,320,"16 missing; 112 old; 66 late","14 files missing; 2 obsolete files missing; 112 old files; 320 hours behind"
 https://mirror.accum.se/mirror/CTAN,MISSING,2026-12-17T09:38:40Z,1.30%,4718,1,"2 missing","2 files missing"
 https://muug.ca/mirror/ctan,MISSING,2026-12-17T09:49:54Z,99.99%,362897,0,"2 missing","2 files missing"
