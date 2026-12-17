@@ -9,7 +9,7 @@ td:first-child { white-space: nowrap; }
 .DIFFERS, .check { color: #d70; }
 .MISSING { color: #a50; }
 .OUTDATED { color: #c80; }
-.SKIPPED { color: #888; }
+.SKIPPED, .BLOCKED { color: #888; }
 summary { cursor: pointer; margin-bottom: 6px; }
 .OK { color: #070; }
 .small { color: #666; font-size: 12px; }

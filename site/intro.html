@@ -18,7 +18,7 @@ are fine: the copy broke on the way or on disk. Users get broken files, but it i
 <dt class="OK">OK</dt><dd>All checked files are the same as on the master. Files that changed on the master
 in the last day may still be missing, mirrors sync at most a few times a day.</dd>
 <dt>DOWN</dt><dd>Neither HTTP(S) nor rsync answered, so nothing was checked.</dd>
-<dt class="SKIPPED">SKIPPED</dt><dd>The mirror banned this address, so it is not checked. See its server message.</dd>
+<dt class="BLOCKED">BLOCKED</dt><dd>The mirror answers this checker with a web page, such as a bot check, instead of files. It may work in a browser.</dd>
 <dt>Verified</dt><dd>The share of the master's files whose hash matched, gathered over runs while the files
 stay the same. Mirrors that hash on the server over rsync reach almost 100%. The others refuse that, so each run
 downloads a random sample of 1000 files over HTTP(S), and the share grows by about 0.3% a run. Mirrors that are

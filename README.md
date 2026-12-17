@@ -61,8 +61,8 @@ was stopped.
 Status of a mirror, the worst finding first: MODIFIED (files that TeX reads or
 that run code differ), DAMAGED (broken archives), DIFFERS (documentation or
 pictures differ), MISSING (files missing, outside `obsolete/`), OUTDATED (behind,
-or old versions), INCOMPLETE (stopped, or many requests failed), OK, DOWN,
-SKIPPED (banned this address).
+or old versions), INCOMPLETE (stopped, or many requests failed), OK, BLOCKED (answers with a web page such as a
+bot check instead of files), DOWN.
 
 Cells of `ctan-check.csv`: `ok` same size and time, `hash` same MD5, `late`
 recently updated, `time` only the time differs, `size` other size, `bad` other

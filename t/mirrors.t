@@ -266,7 +266,7 @@ for my $want (3, 6, 7) {
 }
 check('blocked', "$web/blocked");
 my ($blocked) = grep { $_->{web} =~ /blocked$/ } @{ read_csv('blocked.mirrors') };
-is_deeply [@{$blocked}{qw(status notice)}], ['DOWN', 'answers with a web page instead of files'],
+is_deeply [@{$blocked}{qw(status notice)}], ['BLOCKED', 'answers with a web page instead of files'],
     'bot checks are no changes';
 check('moved', "$web/moved");
 my ($moved) = grep { $_->{web} =~ /moved$/ } @{ read_csv('moved.mirrors') };
@@ -448,26 +448,26 @@ settle(map { ("$_/z", "$_/c") } qw(zmaster zsty zpdf zgarble zcut));
 # A package update can bring files with old times: a mirror without them is late,
 # not missing or outdated. A package is a directory with a zip of it beside it.
 system 'cp', '-a', "$www/master", "$www/$_" for qw(update behind);
-spew("$_/p/main.sty",            "main, version 1\n", 30 * $day) for qw(update behind);
-spew("$_/p.zip",                 "zip, version 1\n",  30 * $day) for qw(update behind);
-spew('update/p/main.sty',        "main, version 2\n", $day / 8);
-spew('update/p.zip',             "zip, version 2\n",  $day / 8);
-spew('update/p/added.def',       "added\n",           20 * $day);
-spew('update/obsolete/gone.txt', "gone\n",            20 * $day);
+spew("$_/p/main.sty",      "main, version 1\n", 30 * $day) for qw(update behind);
+spew("$_/p.zip",           "zip, version 1\n",  30 * $day) for qw(update behind);
+spew('update/p/main.sty',  "main, version 2\n", $day / 8);
+spew('update/p.zip',       "zip, version 2\n",  $day / 8);
+spew('update/p/added.def', "added\n",           20 * $day);
+spew("$_/p/doc.tex",       "doc, version $_\n", $_ eq 'update' ? 10 * $day : 30 * $day) for qw(update behind);
+spew('update/obsolete/gone.txt', "gone\n",      20 * $day);
 settle((map { "$_/p" } qw(update behind)), "update/obsolete");
 {
     local $ENV{CTAN_MASTER} = "$rsync/update";
     my ($code, $got) = check('package', "$rsync/behind");
-    is_deeply [$code, $got], [0, { behind => 'OK 1 missing; 3 late' }],
+    is_deeply [$code, $got], [0, { behind => 'OK 1 missing; 4 late' }],
         'package update is late, obsolete is no problem';
 }
 
-# Mirrors that banned this address are left alone.
+# A server message about bans does not stop the check: it can name other addresses.
 open my $ban, '>', "$tmp/banned.mirrors.csv" or die $!;
 print {$ban} "web,rsync,official,protocols,notice\n$web/good,$rsync/good,no,http+rsync,We banned you\n";
 close $ban or die $!;
-is_deeply [check('banned', "$rsync/good")], [0, {}], 'banned';
-is read_csv('banned.mirrors')->[0]{status}, 'SKIPPED', 'banned mirrors are skipped';
+is_deeply [check('banned', "$rsync/good")], [0, { good => 'OK' }], 'a message about bans is no ban';
 
 # Columns of mirrors that are gone from the list stay, and old files can be read.
 {

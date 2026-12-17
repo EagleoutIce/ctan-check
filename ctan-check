@@ -681,7 +681,8 @@ sub judge {
         $is = ($code{$path} // '') eq 'late' ? 'late' : 'old'
             if $is eq 'bad' && $there && $there->[1] && $there->[1] lt $master{$path}[1];
         $is = 'late'
-            if $is ne 'hash' && $recent->($path, $master{$path}[1]) || $is eq 'missing' && $busy->($path);
+            if $is ne 'hash' && $recent->($path, $master{$path}[1])
+            || $is =~ /^(missing|old)$/ && $busy->($path);
         $code{$path} = $is;
     }
     substr($column, $master{$_}[2], 1) = $CELL{ $code{$_} } for keys %code;
@@ -706,8 +707,9 @@ sub summary {
     $n{$_}++ for values %{ $m->{extra} // {} };
     my $support = sub { $m->{ $_[0] } eq '-' ? 'no' : $_[1] ? 'ok' : 'failed' };
     my ($web, $rsync) = ($support->('web', $m->{answers}), $support->('rsync', $m->{listed}));
-    $rsync = 'slow' if $rsync eq 'failed' && ($m->{notice} // '') =~ /^rsync is too slow/;
-    $web   = ''     if $m->{is_partial};
+    $rsync = 'slow'    if $rsync eq 'failed' && ($m->{notice} // '') =~ /^rsync is too slow/;
+    $web   = ''        if $m->{is_partial};
+    $web   = 'blocked' if $web eq 'failed' && ($m->{notice} // '') =~ /answers with a web page/;
     my $lag = $m->{lag} // '';
 
     # Some failed downloads are normal. A broken rsync does not matter if HTTP(S) works.
@@ -726,14 +728,15 @@ sub summary {
         : $modified                                ? 'MODIFIED'
         : $n{damaged}                              ? 'DAMAGED'
         : $other                                   ? 'DIFFERS'
-        : "$web$rsync" !~ /ok/                     ? 'DOWN'
+        : "$web$rsync" !~ /ok/                     ? ($web eq 'blocked' ? 'BLOCKED' : 'DOWN')
         : $missing                                 ? 'MISSING'
         : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
         : $failed                                  ? 'INCOMPLETE'
         :                                            'OK';
     my @failed = (
-        $m->{is_partial}                 ? 'stopped before hashing'   : (),
-        $web eq 'failed'                 ? 'no answer over HTTP(S)'   : (),
+        $m->{is_partial}  ? 'stopped before hashing'                                       : (),
+        $web eq 'failed'  ? 'no answer over HTTP(S)'                                       : (),
+        $web eq 'blocked' ? 'it answers this checker with a web page, such as a bot check' : (),
         $m->{is_partial} || $m->{copied} ? ()                         : 'not all files could be hashed',
         $few                             ? 'many web requests failed' : (),
     );
@@ -1270,24 +1273,18 @@ exit 0           if !$opt{a} && !@ARGV;
 open my $lock, '<', $0 or fail("cannot read $0: $!");
 flock $lock, LOCK_EX | LOCK_NB or fail('another ctan-check is running');
 
-# Skip mirrors with a recent result, and those that banned us.
+# Skip mirrors with a recent result. A server message about bans is no ban: it can list others.
 my @mirrors = select_mirrors();
-for my $m (grep { ($mirror{ $_->{name} }{notice} // '') =~ /\bbann/i && !$opt{f} } @mirrors) {
-    note("skipping $m->{name}, it banned this address, see notice in $MIRRORS");
-    @{ $mirror{ $m->{name} } }{qw(status warning)} = ('SKIPPED', 'banned this address, see the notice');
-    write_mirrors();
-}
-@mirrors = grep { ($mirror{ $_->{name} }{notice} // '') !~ /\bbann/i || $opt{f} } @mirrors;
-my $since  = utc(time - 86400 * $opt{d});
-my ($head) = open_csv($opt{o}, @FILE);
-my %known  = map { $_ => 1 } @{ $head // [] };
-my @todo   = grep {
+my $since   = utc(time - 86400 * $opt{d});
+my ($head)  = open_csv($opt{o}, @FILE);
+my %known   = map { $_ => 1 } @{ $head // [] };
+my @todo    = grep {
     my $last = $mirror{ $_->{name} };
     $opt{f}
         || !$opt{d}
         || !$known{ $_->{name} }
         || ($last->{checked} // '') lt $since
-        || $last->{status} =~ /^(DOWN|INCOMPLETE)$/
+        || $last->{status} =~ /^(DOWN|BLOCKED|INCOMPLETE)$/
 } @mirrors;
 check_mirrors(@todo) if @todo;
 

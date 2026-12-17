@@ -35,7 +35,7 @@ my %reason = (
 );
 my $critical = 'TeX reads such files or they run code, and neither damage nor a harmless change explains the '
     . 'difference, so this could be an attack';
-my @order = (qw(MODIFIED DAMAGED DIFFERS MISSING OUTDATED INCOMPLETE OK DOWN SKIPPED), 'not checked');
+my @order = (qw(MODIFIED DAMAGED DIFFERS MISSING OUTDATED INCOMPLETE OK BLOCKED DOWN SKIPPED), 'not checked');
 
 sub key { return $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr }
 
@@ -324,16 +324,17 @@ sub setup {
 # One way of checking a mirror, as a coloured mark and a word.
 sub way {
     my ($result) = @_;
-    my %mark     = (ok => 'good', failed => 'bad', refused => 'warn', slow => 'warn');
+    my %mark     = (ok => 'good', failed => 'bad', refused => 'warn', slow => 'warn', blocked => 'warn');
     my $word     = ($result // '') =~ /^(|no|none)$/ ? '–' : $result;
     return ['way', qq(<span class="mark @{[$mark{ $result // '' } // 'none']}"></span>) . html($word)];
 }
 
 # How a mirror was checked: over HTTP(S), rsync, and whether its server hashed files.
 sub checked {
-    my ($m)  = @_;
-    my $web  = $m->{web} =~ /^(\w+):/ ? uc $1 : '';
-    my %word = (ok => 'ok', failed => 'failed', slow => 'too slow', '' => 'not checked');
+    my ($m) = @_;
+    my $web = $m->{web} =~ /^(\w+):/ ? uc $1 : '';
+    my %word =
+        (ok => 'ok', failed => 'failed', slow => 'too slow', blocked => 'blocked', '' => 'not checked');
     return join '<br>', ($web ? "$web: $word{ $m->{web_check} // '' }" : ()),
         ($m->{rsync}                                    ? "rsync: $word{ $m->{rsync_check} // '' }" : ()),
         ($m->{server_hash} && $m->{server_hash} ne 'no' ? "server hashes: $m->{server_hash}"        : ());
@@ -373,7 +374,7 @@ page(
                 way($_->{rsync_check} && $_->{rsync_check} eq 'ok' ? $_->{server_hash} : 'none'),
                 html($_->{official}),
                 ['num', html($_->{hours_behind})],
-                ['num', html($_->{status} =~ /^(DOWN|SKIPPED)$/ ? '' : $_->{verified})],
+                ['num', html($_->{status} =~ /^(BLOCKED|DOWN|SKIPPED)$/ ? '' : $_->{verified})],
                 join('',
                     $warning ? q(<div class="reason">) . html($warning) . '</div>' : (),
                     map({ qq(<div class="small">) . html($_) . '</div>' } @$setup),
