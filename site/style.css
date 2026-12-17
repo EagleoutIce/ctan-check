@@ -1,4 +1,4 @@
-body { font: 14px/1.4 sans-serif; margin: 1em auto; max-width: 80em; padding: 0 1em; }
+body { font: 14px/1.4 sans-serif; margin: 1em auto; max-width: 100em; padding: 0 1em; }
 table { border-collapse: collapse; width: 100%; }
 th, td { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left; vertical-align: top; }
 th { background: #f4f4f4; cursor: pointer; }
@@ -20,3 +20,10 @@ th[data-sort=down]::after { content: " \25BC"; }
 dl { display: grid; grid-template-columns: max-content auto; gap: 2px 12px; }
 dt { font-weight: bold; }
 dd { margin: 0; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.way { white-space: nowrap; }
+.mark { border-radius: 50%; display: inline-block; height: 8px; margin-right: 4px; width: 8px; }
+.mark.good { background: #2a2; }
+.mark.bad { background: #c22; }
+.mark.warn { background: #e90; }
+.mark.none { background: #ccc; }

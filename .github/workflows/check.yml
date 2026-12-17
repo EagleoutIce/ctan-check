@@ -8,7 +8,7 @@ on:
   pull_request:
     paths-ignore: ['history/**']
   schedule:
-    - cron: '17 3 * * 1'
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       mirrors:
@@ -16,7 +16,7 @@ on:
         default: all
       days:
         description: Reuse results younger than this many days
-        default: "5"
+        default: "0"
       files:
         description: Files to download from each mirror without hashing on the server
         default: "1000"
@@ -72,7 +72,7 @@ jobs:
         shell: bash
         env:
           MIRRORS: ${{ inputs.mirrors || 'all' }}
-          DAYS: ${{ inputs.days || '5' }}
+          DAYS: ${{ inputs.days || '0' }}
           FILES: ${{ inputs.files || '1000' }}
           GIGABYTES: ${{ inputs.gigabytes || '0' }}
         # Stop in time to save the results. The next run goes on.

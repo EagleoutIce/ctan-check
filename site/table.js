@@ -18,14 +18,18 @@ document.querySelectorAll('th').forEach(th => th.addEventListener('click', () =>
   table.tBodies[0].append(...rows);
 }));
 
-// Show only the rows whose column with this title says yes.
-document.querySelectorAll('input[data-only]').forEach(box => box.addEventListener('change', () => {
-  const table = document.querySelector('table');
-  const column = [...table.rows[0].cells].findIndex(th => th.textContent === box.dataset.only);
-  [...table.rows].slice(1).forEach(row => {
-    row.hidden = box.checked && row.cells[column].textContent !== 'yes';
-  });
-}));
+// Show only the rows whose column with this title says yes, from the start if checked.
+document.querySelectorAll('input[data-only]').forEach(box => {
+  const filter = () => {
+    const table = document.querySelector('table');
+    const column = [...table.rows[0].cells].findIndex(th => th.textContent === box.dataset.only);
+    [...table.rows].slice(1).forEach(row => {
+      row.hidden = box.checked && row.cells[column].textContent !== 'yes';
+    });
+  };
+  box.addEventListener('change', filter);
+  filter();
+});
 
 // Download the table before a button as CSV, with the rows as shown.
 document.querySelectorAll('button[data-download]').forEach(button => button.addEventListener('click', () => {
