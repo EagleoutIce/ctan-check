@@ -6,7 +6,6 @@ https://ctan.crest.fr/tex-archive,MISSING,2026-12-17T10:00:53Z,1.05%,3819,320,"1
 https://mirror.accum.se/mirror/CTAN,MISSING,2026-12-17T09:38:40Z,1.30%,4718,1,"2 missing","2 files missing"
 https://muug.ca/mirror/ctan,MISSING,2026-12-17T09:49:54Z,99.99%,362897,0,"2 missing","2 files missing"
 http://ctan.mirrors.hoobly.com,OUTDATED,2026-12-17T09:49:55Z,1.24%,4529,202,"20 late","202 hours behind"
-https://ftp.kaist.ac.kr/ctan,OUTDATED,2026-12-17T09:38:38Z,99.95%,362748,18,"4 old; 155 late; 2 minor","4 old files"
 https://mirror.lzu.edu.cn/CTAN,OUTDATED,2026-12-17T15:29:42Z,0.23%,841,24,,"not fully checked: many web requests failed; 24 hours behind"
 https://mirrors.zju.edu.cn/ctan,INCOMPLETE,2026-12-17T17:50:20Z,0.09%,333,1,,"not fully checked: many web requests failed"
 rsync://rsync.mirrors.ustc.edu.cn/CTAN,INCOMPLETE,2026-12-17T11:05:56Z,0.76%,2759,1,,"not fully checked: not all files could be hashed"
@@ -66,6 +65,8 @@ https://ftp.fagskolen.gjovik.no/pub/tex-archive,OK,2026-12-17T09:38:37Z,99.99%,3
 https://ftp.fau.de/ctan,OK,2026-12-17T10:55:27Z,1.29%,4682,1,,
 https://ftp.fi.muni.cz/pub/tex/CTAN,OK,2026-12-17T10:34:24Z,99.99%,362892,1,"1 known; 6 minor",
 https://ftp.gwdg.de/pub/ctan,OK,2026-12-17T10:00:51Z,1.26%,4591,0,,
+https://ftp.jaist.ac.jp/pub/CTAN,OK,2026-12-17T18:15:43Z,0.28%,1020,0,"5 late",
+https://ftp.kaist.ac.kr/ctan,OK,2026-12-17T18:15:42Z,99.99%,362885,3,"5 late; 2 minor",
 https://ftp.mpi-inf.mpg.de/pub/tex/mirror/ftp.dante.de/pub/tex,OK,2026-12-17T10:55:27Z,1.26%,4584,10,"1 late",
 https://ftp.rrze.uni-erlangen.de/ctan,OK,2026-12-17T10:00:53Z,1.26%,4591,0,,
 https://ftp.rrzn.uni-hannover.de/pub/mirror/tex-archive,OK,2026-12-17T10:23:57Z,1.18%,4284,5,,
@@ -158,6 +159,5 @@ https://us.mirrors.cicku.me/ctan,OK,2026-12-17T09:50:03Z,0.90%,3301,2,,
 https://www.nic.funet.fi/pub/TeX/CTAN,OK,2026-12-17T10:23:53Z,1.25%,4551,2,,
 https://za.mirrors.cicku.me/ctan,OK,2026-12-17T10:44:49Z,1.02%,3733,2,"1 late",
 rsync://texlive.info/CTAN,OK,2026-12-17T10:55:29Z,99.99%,362888,6,"11 late; 2 minor",
-https://mirror.apps.cam.ac.uk/pub/tex-archive,DOWN,2026-12-17T15:01:21Z,0.00%,0,,,"not fully checked: no answer over HTTP(S)"
-https://www.texlive.info/CTAN,DOWN,2026-12-17T10:55:29Z,0.00%,0,,,"not fully checked: no answer over HTTP(S)"
-https://ftp.jaist.ac.jp/pub/CTAN,SKIPPED,2026-12-15T07:58:55Z,0.08%,299,2,"1 bad","banned this address, see the notice"
+https://www.texlive.info/CTAN,BLOCKED,2026-12-17T18:26:37Z,0.00%,0,,,"not fully checked: it answers this checker with a web page, such as a bot check"
+https://mirror.apps.cam.ac.uk/pub/tex-archive,DOWN,2026-12-17T18:15:42Z,0.00%,0,,,"not fully checked: no answer over HTTP(S)"
