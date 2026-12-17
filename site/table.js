@@ -1,4 +1,7 @@
-// Click a column title to sort the table by it, again to reverse.
+// Click a column title to sort the table by it, again to reverse, a third time for
+// the order the page came with.
+document.querySelectorAll('table').forEach(table =>
+  [...table.rows].slice(1).forEach((row, i) => { row.dataset.index = i; }));
 document.querySelectorAll('th').forEach(th => th.addEventListener('click', () => {
   const table = th.closest('table');
   const rows = [...table.rows].slice(1);
@@ -9,12 +12,13 @@ document.querySelectorAll('th').forEach(th => th.addEventListener('click', () =>
     return key ? key.dataset.key : cell.textContent;
   };
   const number = text => parseFloat(text.replace(/^size=/, ''));
-  rows.sort((a, b) => isNaN(number(value(a))) || isNaN(number(value(b)))
-    ? value(a).localeCompare(value(b)) : number(value(a)) - number(value(b)));
-  const order = th.dataset.sort === 'up' ? 'down' : 'up';
+  const order = { up: 'down', down: '' }[th.dataset.sort] ?? 'up';
+  rows.sort((a, b) => !order ? a.dataset.index - b.dataset.index
+    : isNaN(number(value(a))) || isNaN(number(value(b)))
+      ? value(a).localeCompare(value(b)) : number(value(a)) - number(value(b)));
   if (order === 'down') rows.reverse();
   table.querySelectorAll('th').forEach(other => delete other.dataset.sort);
-  th.dataset.sort = order;
+  if (order) th.dataset.sort = order;
   table.tBodies[0].append(...rows);
 }));
 

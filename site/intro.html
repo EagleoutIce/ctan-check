@@ -1,0 +1,32 @@
+{{running}}
+<p>Whether CTAN mirrors serve the same files as the CTAN master, checked by
+<a href="https://github.com/EagleoutIce/ctan-check">ctan-check</a>.</p>
+<p>Last check: {{last}}<br>
+Next check: {{next}}<br>
+Data: <a href="mirrors.csv">mirrors.csv</a>, <a href="history/">earlier runs</a></p>
+<p>{{counts}}</p>
+<details><summary>Status descriptions</summary>
+<dl>
+<dt class="MODIFIED">MODIFIED</dt><dd>A file that TeX reads or that runs code differs from the master's
+copy, and it is not an older version. This could be an attack.</dd>
+<dt class="DAMAGED">DAMAGED</dt><dd>Archives that fail their own checksums, while the master's copies
+are fine: the copy broke on the way or on disk. Users get broken files, but it is no attack.</dd>
+<dt class="DIFFERS">DIFFERS</dt><dd>Documentation or pictures differ.</dd>
+<dt class="MISSING">MISSING</dt><dd>Files of the master are missing. Missing files in <code>obsolete/</code> only give a warning.</dd>
+<dt class="OUTDATED">OUTDATED</dt><dd>The mirror is behind, or serves older versions of files.</dd>
+<dt>INCOMPLETE</dt><dd>The check was stopped, or many requests failed, see the warning.</dd>
+<dt class="OK">OK</dt><dd>All checked files are the same as on the master. Files that changed on the master
+in the last day may still be missing, mirrors sync at most a few times a day.</dd>
+<dt>DOWN</dt><dd>Neither HTTP(S) nor rsync answered, so nothing was checked.</dd>
+<dt class="SKIPPED">SKIPPED</dt><dd>The mirror banned this address, so it is not checked. See its server message.</dd>
+<dt>Verified</dt><dd>The share of the master's files whose hash matched, gathered over runs while the files
+stay the same. Mirrors that hash on the server over rsync reach almost 100%. The others refuse that, so each run
+downloads a random sample of 1000 files over HTTP(S), and the share grows by about 0.3% a run. Mirrors that are
+down show none.</dd>
+<dt>Comments</dt><dd>The warning, then problems of the setup that do not change the files (such as a wrong
+rsync address, a redirect, or an rsync server so slow that listing takes over 20 minutes), and a link to what
+the server said.</dd>
+</dl>
+</details>
+<p>Click a status for the files and the history. Click a column title to sort, again to reverse, a third time for the first order.
+<label><input type="checkbox" data-only="Official" checked> Only official mirrors</label></p>

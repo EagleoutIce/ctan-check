@@ -41,7 +41,6 @@ jobs:
           libhttp-daemon-perl libperl-critic-perl perltidy rsync gpgv unzip
       - run: prove t
       - run: perlcritic ctan-check t site/build
-      - run: podchecker ctan-check
       - run: for f in ctan-check t/*.t site/build; do perltidy -st "$f" | diff "$f" -; done
       # A broken workflow must fail here, before it deploys or checks mirrors.
       - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -ignore 'label "ubuntu-26.04" is unknown'

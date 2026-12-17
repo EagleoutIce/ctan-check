@@ -54,27 +54,25 @@ sub write_file {
 # rows of cells that are HTML.
 sub page {
     my ($file, $title, $text, @tables) = @_;
-    my $up = $file =~ m{/} ? '../' : '';
     write_file(
-        $file, <<"END",
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
-<title>@{[html($title)]}</title>
-<link rel="stylesheet" href="${up}style.css">
-<script src="${up}table.js" defer></script>
-</head>
-<body>
-<h1>@{[html($title)]}</h1>
-$text
-END
-        (map { table(@$_) } @tables),
-        "</body>\n</html>\n"
+        $file,
+        fill(
+            'template.html',
+            title  => html($title),
+            up     => $file =~ m{/} ? '../' : '',
+            text   => $text,
+            tables => join '',
+            map { table(@$_) } @tables
+        )
     );
     return;
+}
+
+# A template of this directory with {{name}} replaced.
+sub fill {
+    my ($file, %value) = @_;
+    open my $fh, '<', "$RealBin/$file" or die "$file: $!";
+    return join('', <$fh>) =~ s/\{\{(\w+)\}\}/$value{$1} \/\/ ''/ger;
 }
 
 # A cell is its HTML, or a class and its HTML.
@@ -272,6 +270,7 @@ for my $m (@list) {
 <p><a href="../">All mirrors</a></p>
 <p>@{[html($m->{status})]}: @{[html($m->{warning} || 'no warnings')]}. Checked over: @{[checked($m) =~ s/<br>/, /gr]}.
 @{[html($m->{status})]} since @{[$status_since{$name} // 'today']}, tracked since @{[$since{$name} // 'today']}.</p>
+@{[$m->{notice} ? '<p>The server says: ' . html($m->{notice}) . '</p>' : '']}
 <dl>
 <dt class="SECURITY">SECURITY</dt><dd>A file that TeX reads or that runs code differs from the master's
 copy, and it is not an older version. This could be an attack.</dd>
@@ -297,7 +296,8 @@ $next += 60 while strftime('%H:%M', gmtime $next) ne '03:17';
 
 # Problems of the setup say nothing about the files, so they are shown apart. Returns
 # them, and the rest of the warning and the notice.
-my $SETUP = qr/^(wrong rsync path|rsync does not work|rsync works at|redirects to|answers with a web page)/;
+my $SETUP =
+    qr/^(wrong rsync path|rsync does not work|rsync is too slow|rsync works at|redirects to|answers with a web page)/;
 
 sub setup {
     my ($m) = @_;
@@ -314,8 +314,8 @@ sub setup {
 # One way of checking a mirror, as a coloured mark and a word.
 sub way {
     my ($result) = @_;
-    my %mark = (ok => 'good', failed => 'bad', refused => 'warn', '' => 'none', no => 'none', none => 'none');
-    my $word = ($result // '') =~ /^(|no|none)$/ ? '–' : $result;
+    my %mark     = (ok => 'good', failed => 'bad', refused => 'warn', slow => 'warn');
+    my $word     = ($result // '') =~ /^(|no|none)$/ ? '–' : $result;
     return ['way', qq(<span class="mark @{[$mark{ $result // '' } // 'none']}"></span>) . html($word)];
 }
 
@@ -323,54 +323,31 @@ sub way {
 sub checked {
     my ($m)  = @_;
     my $web  = $m->{web} =~ /^(\w+):/ ? uc $1 : '';
-    my %word = (ok => 'ok', failed => 'failed', '' => 'not checked');
+    my %word = (ok => 'ok', failed => 'failed', slow => 'too slow', '' => 'not checked');
     return join '<br>', ($web ? "$web: $word{ $m->{web_check} // '' }" : ()),
         ($m->{rsync}                                    ? "rsync: $word{ $m->{rsync_check} // '' }" : ()),
         ($m->{server_hash} && $m->{server_hash} ne 'no' ? "server hashes: $m->{server_hash}"        : ());
 }
 
 page(
-    'index.html', 'CTAN mirror check', <<"END",
-@{[$running ? '<p class="running">A check is running now. The results below are from the last one.</p>' : '']}
-<p>Whether CTAN mirrors serve the same files as the CTAN master, checked by
-<a href="https://github.com/EagleoutIce/ctan-check">ctan-check</a>.</p>
-<p>Last check: @{[$last =~ s/T/ /r =~ s/:\d\dZ/ UTC/r]}<br>
-Next check: @{[strftime('%Y-%m-%d %H:%M UTC', gmtime $next)]}<br>
-Data: <a href="mirrors.csv">mirrors.csv</a>, <a href="history/">earlier runs</a></p>
-<p>$counts</p>
-<details><summary>Status descriptions</summary>
-<dl>
-<dt class="MODIFIED">MODIFIED</dt><dd>A file that TeX reads or that runs code differs from the master's
-copy, and it is not an older version. This could be an attack.</dd>
-<dt class="DAMAGED">DAMAGED</dt><dd>Archives that fail their own checksums, while the master's copies
-are fine: the copy broke on the way or on disk. Users get broken files, but it is no attack.</dd>
-<dt class="DIFFERS">DIFFERS</dt><dd>Documentation or pictures differ.</dd>
-<dt class="MISSING">MISSING</dt><dd>Files of the master are missing. Missing files in <code>obsolete/</code> only give a warning.</dd>
-<dt class="OUTDATED">OUTDATED</dt><dd>The mirror is behind, or serves older versions of files.</dd>
-<dt>INCOMPLETE</dt><dd>The check was stopped, or many requests failed, see the warning.</dd>
-<dt class="OK">OK</dt><dd>All checked files are the same as on the master. Files that changed on the master
-in the last day may still be missing, mirrors sync at most a few times a day.</dd>
-<dt>DOWN</dt><dd>Neither HTTP(S) nor rsync answered, so nothing was checked.</dd>
-<dt class="SKIPPED">SKIPPED</dt><dd>The mirror banned this address, so it is not checked. See the notice.</dd>
-<dt>Verified</dt><dd>The share of the master's files whose hash matched, gathered over runs while the files
-stay the same. Mirrors that hash on the server over rsync reach almost 100%. The others refuse that, so each run
-downloads a random sample of 1000 files over HTTP(S), and the share grows by about 0.3% a run. Mirrors that are
-down show none.</dd>
-<dt>Setup</dt><dd>Problems of the setup that do not change the files, such as a wrong rsync address or a
-redirect to another server.</dd>
-</dl>
-</details>
-<p>Click a status for the files and the history, and a column title to sort. Status sorts by kind.
-<label><input type="checkbox" data-only="Official" checked> Only official mirrors</label></p>
-END
+    'index.html',
+    'CTAN mirror check',
+    fill(
+        'intro.html',
+        running => $running
+        ? '<p class="running">A check is running now. The results below are from the last one.</p>'
+        : '',
+        last   => $last =~ s/T/ /r =~ s/:\d\dZ/ UTC/r,
+        next   => strftime('%Y-%m-%d %H:%M UTC', gmtime $next),
+        counts => $counts
+    ),
     [
         '',
         [
             'Status', 'Since', 'Mirror', 'HTTP(S)', 'rsync', 'Server hashes',
             'Official',
             ['num', 'Hours behind'],
-            ['num', 'Verified'],
-            'Warning', 'Setup', 'Notice'
+            ['num', 'Verified'], 'Comments'
         ],
         map {
             my $name = $_->{web} || $_->{rsync};
@@ -387,9 +364,14 @@ END
                 html($_->{official}),
                 ['num', html($_->{hours_behind})],
                 ['num', html($_->{status} =~ /^(DOWN|SKIPPED)$/ ? '' : $_->{verified})],
-                q(<span class="reason">) . html($warning) . q(</span>),
-                join('<br>', map { html($_) } @$setup),
-                '<span class="small">' . html($notice) . '</span>'
+                join('',
+                    $warning ? q(<div class="reason">) . html($warning) . '</div>' : (),
+                    map({ qq(<div class="small">) . html($_) . '</div>' } @$setup),
+                    $notice
+                    ? qq(<div class="small"><a title="@{[html($notice)]}" href="mirror/)
+                        . key($name)
+                        . '.html">server message</a></div>'
+                    : ())
             ]
         } @list
     ]

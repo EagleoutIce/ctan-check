@@ -8,9 +8,33 @@ Checks whether CTAN mirrors serve the same files as the CTAN master.
 prove t                                # tests against local mirrors
 ```
 
-Needs Perl, curl 7.84+, rsync, gpgv and the modules in `cpanfile`
+Needs Perl, curl 7.84+, rsync, gpgv, unzip and the modules in `cpanfile`
 (`apt install libtext-csv-xs-perl`, `pacman -S perl-text-csv`).
-`perldoc ./ctan-check` explains all options and outputs.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `-a` | update `mirrors.csv` from CTAN and check all mirrors in it |
+| `-u` | only update `mirrors.csv` |
+| `-o file` | CSV file to write, default `ctan-check.csv` next to the script |
+| `-d days` | reuse results younger than this, default 5, 0 checks again |
+| `-f` | hash all files again, and check mirrors that banned this address |
+| `-b GB` | hash at most this much per mirror and go on next run, default 0 for all |
+| `-n files` | files to download from mirrors that do not hash, default 1000 |
+| `-w files` | files to also download over HTTP(S) from mirrors with rsync, default 20 |
+| `-s bytes` | largest file to download, default 50000000 |
+| `-g hours` | grace period for recent updates, default 24 |
+| `-j jobs` | mirrors checked at the same time, default 12 |
+
+A mirror is a URL from `mirrors.csv`, or `web-url[,rsync-url]`; new ones are
+added there. Environment: `CTAN_MASTER` (rsync URL), `CTAN_MIRRORS`,
+`CTAN_KNOWN`, `CTAN_CACHE` (TeX Live key), `CTAN_SAVE` (seconds between saves,
+600), `CTAN_RATE` (curl rate per mirror, `1/s`), `CTAN_AGAIN` (seconds before
+asking again for missing files, 60).
+
+Exit status: 0 without modified files, 1 with some, 2 if the check failed or
+was stopped.
 
 ## How it works
 
@@ -33,6 +57,23 @@ Needs Perl, curl 7.84+, rsync, gpgv and the modules in `cpanfile`
 - Each server gets one connection at a time and one web request per second.
 
 ## Output
+
+Status of a mirror, the worst finding first: MODIFIED (files that TeX reads or
+that run code differ), DAMAGED (broken archives), DIFFERS (documentation or
+pictures differ), MISSING (files missing, outside `obsolete/`), OUTDATED (behind,
+or old versions), INCOMPLETE (stopped, or many requests failed), OK, DOWN,
+SKIPPED (banned this address).
+
+Cells of `ctan-check.csv`: `ok` same size and time, `hash` same MD5, `late`
+recently updated, `time` only the time differs, `size` other size, `bad` other
+content, `old` older version, `missing`, `extra`, `link` link on one side only,
+`known` looked at and harmless, `minor` only line endings, dates or gzip header,
+`damaged` broken archive, empty for not checked. Differing cells add size, time
+and MD5 on the mirror. The column `problem` is `SECURITY` for `size` or `bad` in
+a file that TeX reads or that runs code, `check` for other findings.
+
+`known.csv` has the columns `path` (`*` matches anything), `md5`, `mirror` and
+`reason`; an empty `md5` or `mirror` matches any.
 
 - `ctan-check.csv`: one row per file, one column per mirror. Modified files
   that TeX reads or that run code come first, marked `SECURITY`. Only these
