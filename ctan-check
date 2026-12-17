@@ -69,7 +69,7 @@ my %CELL = (
 my %opt =
     (b => 0, d => 5, g => 24, j => 12, n => 1000, o => "$RealBin/ctan-check.csv", s => 50_000_000, w => 20);
 fail('usage: ctan-check [-f] [-bdgjnosw value] -a | -u | mirror ..., see README.md')
-    if !getopts('afuhb:d:g:j:n:o:s:w:', \%opt) || $opt{h} || ($opt{a} || $opt{u} ? @ARGV : !@ARGV);
+    if !getopts('afmuhb:d:g:j:n:o:s:w:', \%opt) || $opt{h} || ($opt{a} || $opt{u} ? @ARGV : !@ARGV);
 for (qw(b d g j n s w)) {
     fail("not a positive number: -$_ $opt{$_}") if $opt{$_} !~ /^\d{1,12}$/ || !$opt{$_} && !/[bd]/;
 }
@@ -361,6 +361,13 @@ sub update_mirrors {
 sub select_mirrors {
     my %seen;
     my @names = $opt{a} ? shuffle(keys %mirror) : map { find_mirror($_) } @ARGV;
+
+    # Part i of n of all mirrors, for several machines. Mirrors on one server stay in one part.
+    my ($part, $parts) = ($ENV{CTAN_PART} // '') =~ m{^(\d+)/(\d+)$};
+    my $server = sub { host($_[0]) =~ s/^www\.//r =~ s/:\d+$//r };
+    my %at;
+    $at{$_} //= keys %at for sort map { $server->($_) } keys %mirror;
+    @names = grep { $at{ $server->($_) } % $parts == $part - 1 } @names if $parts && $opt{a};
     return map { +{ name => $_, web => $mirror{$_}{web} || '-', rsync => $mirror{$_}{rsync} || '-' } }
         grep { !$seen{$_}++ } @names;
 }
@@ -854,6 +861,55 @@ sub write_csv {
     return;
 }
 
+# Take the newest result of each mirror from the runs in the given directories, with its copies.
+sub merge {
+    my @dirs = @_;
+    my (%from, %row);
+    for my $dir (@dirs) {
+        my ($head, $next) = open_csv("$dir/mirrors.csv", 'web', 'rsync') or next;
+        while (my $cells = $next->()) {
+            my %r;
+            @r{@$head} = @$cells;
+            my $name = $r{web} || $r{rsync};
+            next if ($r{checked} // '') lt(($row{$name} // $mirror{$name} // {})->{checked} // '');
+            ($from{$name}, $row{$name}) = ($dir, \%r);
+        }
+    }
+    read_master();
+    read_results();
+    make_path($evidence);
+    my %base = (column => {%column}, detail => {%detail}, extra => {%extra});
+    my %take = (column => {}, detail => {}, extra => {});
+    for my $dir (@dirs) {
+        my @names = grep { $from{$_} eq $dir } keys %from or next;
+        (%column, %detail, %extra) = ();
+        local $opt{o} = "$dir/ctan-check.csv";
+        read_results();
+        for my $name (@names) {
+            $take{column}{$name}    = $column{$name} if defined $column{$name};
+            $take{detail}{$name}    = $detail{$name} if $detail{$name};
+            $take{extra}{$_}{$name} = $extra{$_}{$name} for grep { exists $extra{$_}{$name} } keys %extra;
+            my $copies = evidence_of($name) =~ s{^\Q$evidence\E}{$dir/ctan-check.evidence}r;
+            remove_tree(evidence_of($name));
+            system 'cp', '-a', $copies, evidence_of($name) if -d $copies;
+        }
+        system "cp -an '$dir/ctan-check.evidence/master' '$evidence/' 2>/dev/null";
+    }
+    %column = (%{ $base{column} }, %{ $take{column} });
+    %detail = (%{ $base{detail} }, %{ $take{detail} });
+    %extra  = %{ $base{extra} };
+    for my $path (keys %extra) { delete $extra{$path}{$_} for keys %from }
+    for my $path (keys %{ $take{extra} }) {
+        $extra{$path}{$_} = $take{extra}{$path}{$_} for keys %{ $take{extra}{$path} };
+    }
+    $mirror{$_} = $row{$_} for keys %row;
+    write_results();
+    write_mirrors();
+    tidy_evidence();
+    note(scalar(keys %from) . ' mirrors merged from ' . join ', ', @dirs);
+    exit 0;
+}
+
 # Count for each file on how many mirrors it differs, and note the worst finding.
 sub count_differences {
     my %word = reverse %CELL;
@@ -1295,6 +1351,7 @@ sub save {
 
 make_path($CACHE);
 read_mirrors();
+merge(@ARGV)     if $opt{m};
 update_mirrors() if $opt{u} || $opt{a} || !%mirror;
 exit 0           if !$opt{a} && !@ARGV;
 

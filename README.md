@@ -19,19 +19,21 @@ Needs Perl, curl 7.84+, rsync, gpgv, unzip and the modules in `cpanfile`
 | `-u` | only update `mirrors.csv` |
 | `-o file` | CSV file to write, default `ctan-check.csv` next to the script |
 | `-d days` | reuse results younger than this, default 5, 0 checks again |
-| `-f` | hash all files again, and check mirrors that banned this address |
+| `-f` | hash all files again |
 | `-b GB` | hash at most this much per mirror and go on next run, default 0 for all |
 | `-n files` | files to download from mirrors that do not hash, small ones first, at most 1 GB, default 1000 |
 | `-w files` | files to also download over HTTP(S) from mirrors with rsync, default 20 |
 | `-s bytes` | largest file to download, default 50000000 |
 | `-g hours` | grace period for recent updates, default 24 |
 | `-j jobs` | mirrors checked at the same time, default 12 |
+| `-m dir ...` | merge the runs in these directories (each with `ctan-check.csv`, `mirrors.csv` and `ctan-check.evidence`): the newest result of each mirror counts |
 
 A mirror is a URL from `mirrors.csv`, or `web-url[,rsync-url]`; new ones are
 added there. Environment: `CTAN_MASTER` (rsync URL), `CTAN_MIRRORS`,
 `CTAN_KNOWN`, `CTAN_CACHE` (TeX Live key), `CTAN_SAVE` (seconds between saves,
 600), `CTAN_RATE` (requests per second to a mirror, one after another on one connection, `10/s`), `CTAN_AGAIN` (seconds before
-asking again for missing files, 60).
+asking again for missing files, 60), `CTAN_PART` (`i/n`: with `-a`, check only part i of n,
+for several machines; mirrors on one server stay in one part).
 
 Exit status: 0 without modified files, 1 with some, 2 if the check failed or
 was stopped.
@@ -86,5 +88,6 @@ Results are reused for 5 days (`-d`) and saved while running.
 
 The latest results of the daily check are at
 <https://eagleoutice.github.io/ctan-check/>, with a page per mirror that explains each finding and
-links a diff. `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
+links a diff. Five machines check a fifth of the mirrors each (`CTAN_PART`), and `ctan-check -m`
+puts their results together. `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
 the findings to `history/`.

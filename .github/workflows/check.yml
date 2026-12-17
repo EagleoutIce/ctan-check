@@ -45,11 +45,64 @@ jobs:
       # A broken workflow must fail here, before it deploys or checks mirrors.
       - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -ignore 'label "ubuntu-26.04" is unknown'
 
+  # Five machines check a fifth of the mirrors each, and merge then puts the results together.
   mirrors:
     if: always() && needs.test.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     needs: [test, running]
     runs-on: ubuntu-26.04
-    timeout-minutes: 350
+    timeout-minutes: 320
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    env:
+      CTAN_CACHE: ${{ github.workspace }}/cache
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq libtext-csv-perl libtext-csv-xs-perl rsync gpgv unzip
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            cache/texlive.gpg
+            ctan-check.csv
+            ctan-check.evidence
+            mirrors.csv
+          key: results-v4-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: results-v4-
+      - name: Check mirrors
+        shell: bash
+        env:
+          MIRRORS: ${{ inputs.mirrors || 'all' }}
+          DAYS: ${{ inputs.days || '0' }}
+          FILES: ${{ inputs.files || '24000' }}
+          GIGABYTES: ${{ inputs.gigabytes || '0' }}
+          CTAN_PART: ${{ matrix.part }}/5
+        # Named mirrors are checked by the first part only. Stop in time to save the results.
+        run: |
+          [[ $MIRRORS == all ]] && MIRRORS=-a
+          [[ $MIRRORS != -a && $CTAN_PART != 1/5 ]] && exit 0
+          read -ra args <<<"$MIRRORS"
+          set -o pipefail
+          status=0
+          timeout -s INT 300m ./ctan-check -j 24 -d "$DAYS" -n "$FILES" -b "$GIGABYTES" "${args[@]}" 2>&1 |
+            tee ctan-check.log || status=$?
+          [[ $status == 124 ]] && status=0
+          exit "$status"
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('ctan-check.log') != ''
+        with:
+          name: part-${{ matrix.part }}
+          path: |
+            ctan-check.csv
+            ctan-check.log
+            mirrors.csv
+            ctan-check.evidence
+
+  merge:
+    if: always() && needs.test.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    needs: [test, mirrors]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     env:
       CTAN_CACHE: ${{ github.workspace }}/cache
     permissions:
@@ -67,23 +120,17 @@ jobs:
             mirrors.csv
           key: results-v4-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: results-v4-
-      - name: Check mirrors
-        shell: bash
-        env:
-          MIRRORS: ${{ inputs.mirrors || 'all' }}
-          DAYS: ${{ inputs.days || '0' }}
-          FILES: ${{ inputs.files || '24000' }}
-          GIGABYTES: ${{ inputs.gigabytes || '0' }}
-        # Stop in time to save the results. The next run goes on.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: part-*
+          path: parts
+      - name: Merge
         run: |
-          [[ $MIRRORS == all ]] && MIRRORS=-a
-          read -ra args <<<"$MIRRORS"
-          set -o pipefail
-          status=0
-          timeout -s INT 300m ./ctan-check -j 32 -d "$DAYS" -n "$FILES" -b "$GIGABYTES" "${args[@]}" 2>&1 |
-            tee ctan-check.log || status=$?
-          [[ $status == 124 ]] && status=0
-          exit "$status"
+          ls -d parts/part-* >/dev/null || exit 0
+          ./ctan-check -m parts/part-*
+          cat parts/part-*/ctan-check.log >ctan-check.log
+          # Security findings fail the run, as with one machine.
+          ! grep -q $'^MODIFIED\t' ctan-check.log
       - uses: actions/cache/save@v6
         if: always() && hashFiles('ctan-check.csv') != ''
         with:
@@ -128,6 +175,7 @@ jobs:
             mirrors.csv
             ctan-check.evidence
 
+
   # Show on the page that a check is running, and publish the results.
   running:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
@@ -143,7 +191,7 @@ jobs:
 
   pages:
     if: always() && needs.test.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, mirrors]
+    needs: [test, merge]
     uses: ./.github/workflows/pages.yml
     permissions:
       actions: read

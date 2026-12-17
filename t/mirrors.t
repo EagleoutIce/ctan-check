@@ -249,6 +249,28 @@ my ($again) = check('web', qw(-d 0), "$web/tampered");
 chmod 0644, "$www/tampered/c/old.sty";
 is $again, 0, 'a finding that cannot be checked again is dropped';
 
+# Parts of a run on several machines are merged: the newest result of each mirror counts.
+for (['pa', 'good'], ['pb', 'tampered']) {
+    my ($part, $name) = @$_;
+    check($part, "$web/$name");
+    make_path("$tmp/$part");
+    system 'cp', "$tmp/$part.csv",         "$tmp/$part/ctan-check.csv";
+    system 'cp', "$tmp/$part.mirrors.csv", "$tmp/$part/mirrors.csv";
+    system 'cp', '-a', "$tmp/$part.evidence", "$tmp/$part/ctan-check.evidence" if -d "$tmp/$part.evidence";
+}
+system 'cp', "$tmp/pa.mirrors.csv", "$tmp/merged.mirrors.csv";
+{
+    local $ENV{CTAN_MIRRORS} = "$tmp/merged.mirrors.csv";
+    is system($^X, "$root/ctan-check", '-m', '-o', "$tmp/merged.csv", "$tmp/pa", "$tmp/pb"), 0, 'merge';
+}
+my %merged = map { ($_->{web} =~ s{.*/}{}r) => $_->{status} } @{ read_csv('merged.mirrors') };
+is_deeply [@merged{qw(good tampered)}], ['OK', 'MODIFIED'], 'merged mirror list';
+my ($old) = grep { $_->{path} eq 'c/old.sty' } @{ read_csv('merged') };
+is_deeply [$old->{"$web/good"}, $old->{"$web/tampered"} =~ s/ .*//r, $old->{problem}],
+    ['hash', 'bad', 'SECURITY'],
+    'merged results';
+ok -f "$tmp/merged.evidence/127.0.0.1_" . $http->sockport . '_tampered/web/c/old.sty', 'copies are merged';
+
 is_deeply [check('rsync', "$rsync/good")], [0, { good => 'OK' }], 'rsync only';
 
 # Differences that were looked at do not count, but only with the same content.
