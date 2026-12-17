@@ -20,17 +20,18 @@ use Text::CSV;
 use Time::HiRes qw(sleep);
 use Time::Local qw(timegm);
 
-my $MASTER    = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
-my $MIRRORS   = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
-my $KNOWN     = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
-my $CACHE     = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
-my $RATE      = $ENV{CTAN_RATE}    // '1/s';
-my $KEY_URL   = 'https://tug.org/texlive/files/texlive.asc';
-my $KEY       = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
-my $TLPDB     = 'systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512';
-my @RSYNC     = qw(timeout --foreground 1h rsync --timeout=300 --contimeout=30);
-my $SAVE      = $ENV{CTAN_SAVE}  // 600;
-my $AGAIN     = $ENV{CTAN_AGAIN} // 60;
+my $MASTER  = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
+my $MIRRORS = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
+my $KNOWN   = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
+my $CACHE   = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
+my $RATE    = $ENV{CTAN_RATE}    // '10/s';    # one request after another, on one connection
+my $BYTES   = 1e9;                                                            # to download per mirror and run
+my $KEY_URL = 'https://tug.org/texlive/files/texlive.asc';
+my $KEY     = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
+my $TLPDB   = 'systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512';
+my @RSYNC   = qw(timeout --foreground 1h rsync --timeout=300 --contimeout=30);
+my $SAVE    = $ENV{CTAN_SAVE}  // 600;
+my $AGAIN   = $ENV{CTAN_AGAIN} // 60;
 my $LIST_TIME = '20m';
 my @FILE      = qw(path size modified md5);
 my @MIRROR = qw(web rsync official protocols checked status warning verified web_check rsync_check server_hash
@@ -448,36 +449,46 @@ sub unverified {
         elsif ($cell =~ /^[\Q$CELL{bad}$CELL{missing}\E]$/) { push @first, $path }
         else                                                { push @rest,  $path }
     }
-    @rest = shuffle(@rest) if !$m->{checksum};
-    return @first, (grep { is_download($_) } @rest), grep { !is_download($_) } @rest;
+
+    # Small files first: they are most files, and those that TeX reads.
+    @rest = sort { $master{$a}[0] <=> $master{$b}[0] } @rest if !$m->{checksum};
+    return @first, @rest;
 }
 
 # Choose what to hash: all on the server if it can, else downloads; some always over HTTP(S).
 sub choose {
     my ($m) = @_;
+    my %seen;
     my @files = unverified($m);
     if ($m->{checksum}) {
         my $left = $opt{b} * 1e9;
         @files = grep { ($left -= $master{$_}[0]) >= 0 } @files if $left;
     }
     else {
+        # Some archives first, as people download them.
         @files = grep { hashable($_) } @files;
+        @files = ((grep { is_download($_) } @files)[0 .. 499], @files);
+        @files = grep { defined && !$seen{$_}++ } @files;
     }
     my $count = $m->{listed} ? $opt{w} : $opt{n};
     my @web   = grep { hashable($_) } @files;
-    my @first = grep { is_download($_) } @web;
-    @web = (splice(@first, 0, $count / 2), @web) if $m->{web} ne '-';
     push @web, grep { hashable($_) } map { $paths[rand @paths] } 1 .. 10 * $count if @web < $count;
-    my %seen;
+    %seen           = ();
     @web            = grep { !$seen{$_}++ } @web;
     @web            = shuffle(@web) if $m->{listed};
-    $m->{web_files} = $m->{web} eq '-' ? [] : [splice @web, 0, $count];
-    splice @files, $m->{listed} ? min($opt{n}, scalar @files) : 0 if !$m->{checksum};
+    $m->{web_files} = $m->{web} eq '-' ? [] : [budget(splice @web, 0, $count)];
+    @files = $m->{listed} ? budget(@files[0 .. min($opt{n}, scalar @files) - 1]) : () if !$m->{checksum};
 
     # One bit per file, as these lists can be long.
     my $chosen = '';
     vec($chosen, $master{$_}[2], 1) = 1 for @files;
     return { files => $chosen, web_files => $m->{web_files} };
+}
+
+# The first files that fit in what is downloaded per run.
+sub budget {
+    my $left = $BYTES;
+    return grep { $master{$_}[0] <= $left && ($left -= $master{$_}[0]) >= 0 } @_;
 }
 
 # Hash the chosen files and keep copies of those that differ.
@@ -504,6 +515,9 @@ sub check_content {
         %answer = (%answer, web_files($m->{web}, $web, @{ $m->{web_files} }))
             if ($answer{timestamp}[0] // '') =~ /^200\./;
         my %code = map { $_ => $answer{$_}[0] } keys %answer;
+
+        # Files not reached in the time for downloads are not failures.
+        $m->{web_files} = [grep { exists $code{$_} } @{ $m->{web_files} }];
 
         # Web pages instead of files are a block such as a bot check, not a change.
         my @blocked = grep { $code{$_} eq '200.0' && is_page("$web/$_") } keys %code;
@@ -1018,11 +1032,26 @@ sub explain {
     unlink "$evidence/master.files";
     for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
         my ($copy) = grep { -f } map { evidence_of($m->{name}) . "/$_/$path" } qw(rsync web);
-        my ($code, $kind) = $copy ? classify("$evidence/master/$path", $copy, $path) : ();
-        next if !$kind;
+        my ($code, $kind) = $copy ? again($m, $path, $copy) : ();
+        ($code, $kind) = classify("$evidence/master/$path", $copy, $path) if $copy && !$code;
+        next if !$code;
         substr($m->{column}, $master{$path}[2], 1) = $CELL{$code};
-        $m->{details}{$path} = "$kind, $m->{details}{$path}";
+        if ($code eq 'hash') { delete $m->{details}{$path}; next }
+        $m->{details}{$path} = "$kind, $m->{details}{$path}" if $kind;
     }
+    return;
+}
+
+# rsync checks its transfers, HTTP(S) does not: a second download tells our errors from the mirror's.
+sub again {
+    my ($m, $path, $copy) = @_;
+    return if $copy !~ m{/web/};
+    my $to     = "$tmp/again" . $zips++;
+    my %answer = web_files($m->{web}, $to, $path);
+    return if ($answer{$path}[0] // '') ne '200.0' || !-f "$to/$path";
+    my $md5 = md5("$to/$path");
+    return ('hash',    '')                               if $md5 eq $master{$path}[3];
+    return ('damaged', 'other content on each download') if $md5 ne md5($copy);
     return;
 }
 

@@ -21,7 +21,7 @@ Needs Perl, curl 7.84+, rsync, gpgv, unzip and the modules in `cpanfile`
 | `-d days` | reuse results younger than this, default 5, 0 checks again |
 | `-f` | hash all files again, and check mirrors that banned this address |
 | `-b GB` | hash at most this much per mirror and go on next run, default 0 for all |
-| `-n files` | files to download from mirrors that do not hash, default 1000 |
+| `-n files` | files to download from mirrors that do not hash, small ones first, at most 1 GB, default 1000 |
 | `-w files` | files to also download over HTTP(S) from mirrors with rsync, default 20 |
 | `-s bytes` | largest file to download, default 50000000 |
 | `-g hours` | grace period for recent updates, default 24 |
@@ -30,7 +30,7 @@ Needs Perl, curl 7.84+, rsync, gpgv, unzip and the modules in `cpanfile`
 A mirror is a URL from `mirrors.csv`, or `web-url[,rsync-url]`; new ones are
 added there. Environment: `CTAN_MASTER` (rsync URL), `CTAN_MIRRORS`,
 `CTAN_KNOWN`, `CTAN_CACHE` (TeX Live key), `CTAN_SAVE` (seconds between saves,
-600), `CTAN_RATE` (curl rate per mirror, `1/s`), `CTAN_AGAIN` (seconds before
+600), `CTAN_RATE` (requests per second to a mirror, one after another on one connection, `10/s`), `CTAN_AGAIN` (seconds before
 asking again for missing files, 60).
 
 Exit status: 0 without modified files, 1 with some, 2 if the check failed or

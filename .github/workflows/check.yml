@@ -19,7 +19,7 @@ on:
         default: "0"
       files:
         description: Files to download from each mirror without hashing on the server
-        default: "1000"
+        default: "24000"
       gigabytes:
         description: Hash at most this much per mirror and go on in the next run, 0 for all
         default: "0"
@@ -72,7 +72,7 @@ jobs:
         env:
           MIRRORS: ${{ inputs.mirrors || 'all' }}
           DAYS: ${{ inputs.days || '0' }}
-          FILES: ${{ inputs.files || '1000' }}
+          FILES: ${{ inputs.files || '24000' }}
           GIGABYTES: ${{ inputs.gigabytes || '0' }}
         # Stop in time to save the results. The next run goes on.
         run: |
@@ -80,7 +80,7 @@ jobs:
           read -ra args <<<"$MIRRORS"
           set -o pipefail
           status=0
-          timeout -s INT 300m ./ctan-check -j 24 -d "$DAYS" -n "$FILES" -b "$GIGABYTES" "${args[@]}" 2>&1 |
+          timeout -s INT 300m ./ctan-check -j 32 -d "$DAYS" -n "$FILES" -b "$GIGABYTES" "${args[@]}" 2>&1 |
             tee ctan-check.log || status=$?
           [[ $status == 124 ]] && status=0
           exit "$status"

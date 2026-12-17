@@ -127,6 +127,13 @@ sub background_child {
                     );
                     next;
                 }
+
+                # A broken first download, and other bytes on each download.
+                if ($path eq '/flaky/c/two.sty' && !-e "$tmp/flaky" || $path eq '/noisy/c/two.sty') {
+                    open my $seen, '>', "$tmp/flaky" or die $!;
+                    $client->send_response(HTTP::Response->new(200, 'OK', [], "content of tw$$\n"));
+                    next;
+                }
                 if ($path =~ s{^/moved/}{}) {
                     $client->send_redirect('http://localhost:' . $http->sockport . "/good/$path");
                     next;
@@ -444,6 +451,17 @@ settle(map { ("$_/z", "$_/c") } qw(zmaster zsty zpdf zgarble zcut));
     my ($z) = grep { $_->{path} eq 'z/z.zip' } @{ read_csv('zip') };
     like $z->{"$rsync/zsty"}, qr/^bad z\.sty: line 1 is now "\\def\\z\{2\}"/, 'the changed line is named';
 }
+
+# Downloads over HTTP(S) are not checked by the protocol: a second download tells our errors
+# from a mirror that sends other bytes each time.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(flaky noisy);
+is_deeply [check('flaky', map { "$web/$_" } qw(flaky noisy))],
+    [0, { flaky => 'OK', noisy => 'DAMAGED 1 damaged' }], 'a second download decides';
+like(
+    (grep { $_->{path} eq 'c/two.sty' } @{ read_csv('flaky') })[0]{"$web/noisy"},
+    qr/^damaged other content on each download/,
+    'kind of damage'
+);
 
 # A package update can bring files with old times: a mirror without them is late,
 # not missing or outdated. A package is a directory with a zip of it beside it.
