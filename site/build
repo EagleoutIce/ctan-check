@@ -23,9 +23,9 @@ copy($mirrors,      "$out/mirrors.csv") or die "$mirrors: $!";
 my %reason = (
     bad     => 'other content than on the master, and not an older version',
     size    => 'other size than on the master, and not an older version',
-    damaged =>
-        'the archive fails its own checksum while the master\'s copy is fine: the copy broke on the way or on disk, see the diff',
+    damaged => 'broken while the master\'s copy is fine, it broke on the way or on disk',
     minor   => 'differs only in',
+    docs    => 'only documentation or pictures differ',
     known   => 'a difference that was looked at, see known.csv',
     old     => 'an older version',
     missing => 'missing on the mirror',
@@ -33,8 +33,9 @@ my %reason = (
     time    => 'same size, other time',
     link    => 'a link instead of a file, or the other way round',
 );
-my $critical = 'TeX reads such files or they run code, so this could be an attack';
-my @order    = (qw(MODIFIED DAMAGED DIFFERS MISSING OUTDATED INCOMPLETE OK DOWN SKIPPED), 'not checked');
+my $critical = 'TeX reads such files or they run code, and neither damage nor a harmless change explains the '
+    . 'difference, so this could be an attack';
+my @order = (qw(MODIFIED DAMAGED DIFFERS MISSING OUTDATED INCOMPLETE OK DOWN SKIPPED), 'not checked');
 
 sub key { return $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr }
 
@@ -261,16 +262,16 @@ for my $m (@list) {
     my $name = $m->{web} || $m->{rsync};
     my @rows = map {
         my ($problem, $path, $size, $time, $md5, $code, $detail) = @$_;
-        my $why = $reason{$code};
-        $why .= ' ' . $detail =~ s/,.*//r if $code eq 'minor';
-        $why .= ". $critical"             if $problem eq 'SECURITY';
+        my ($kind) = $detail =~ /^(.*), (?:size|time|md5)=/;
+        my $why = $reason{$code} . ($kind ? ($code eq 'minor' ? ' ' : ': ') . $kind : '');
+        $why .= $kind ? '. TeX reads such files or they run code' : ". $critical" if $problem eq 'SECURITY';
         my $diff = diff($name, $path);
         [
             qq(<span class="$problem" data-key="@{[$problem eq 'SECURITY' ? 0 : 1]}">$problem</span>),
             html($path),
             qq(<span class="reason">) . html($why) . "</span>",
             html("size=$size time=$time" . ($md5 && " md5=$md5")),
-            html($detail =~ s/^[^=]*, //r),
+            html($detail =~ s/^.*, (?=(size|time|md5)=)//r),
             $diff && anchor("../$diff", 'diff')
         ];
     } sort { $a->[0] cmp $b->[0] || $a->[1] cmp $b->[1] } @{ $found{$name} // [] };

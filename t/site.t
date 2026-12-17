@@ -64,8 +64,8 @@ like slurp('site/index.html'), qr/<summary>Status descriptions<\/summary>/, 'sta
 like slurp('site/index.html'), qr/data-only="Official".*<\/table>\n<p><button data-download="mirrors\.csv"/s,
     'filter and download';
 my $page = slurp('site/mirror/bad.example_ctan.html');
-like $page, qr/SECURITY.*c\/a\.sty.*could be an attack/s,  'reason of a modified file';
-like $page, qr/check.*c\/b\.zip.*fails its own checksum/s, 'reason of a damaged file';
+like $page, qr/SECURITY.*c\/a\.sty.*could be an attack/s,                        'reason of a modified file';
+like $page, qr/check.*c\/b\.zip.*broken while the master.*fails its own check/s, 'reason of a damaged file';
 like slurp('site/diff/bad.example_ctan_c_a.sty.txt'), qr/^-\\def\\a\{1\}\n\+\\def\\a\{2\}$/m, 'diff of text';
 like slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/differ in 1 regions.*bad CRC/s, 'diff of a zip file';
 like slurp('site/summary.md'),              qr/Possible attacks.*bad\.example/s, 'summary';

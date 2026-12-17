@@ -44,7 +44,7 @@ $ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 my %PROBLEM = (
     bad  => 'SECURITY',
     size => 'SECURITY',
-    map { $_ => 'check' } qw(old missing extra time known minor damaged)
+    map { $_ => 'check' } qw(docs old missing extra time known minor damaged)
 );
 
 # Progress goes to STDERR.
@@ -61,7 +61,8 @@ sub fail { print {*STDERR} "ctan-check: @_\n"; exit 2 }
 # Cells are kept as one character in memory.
 my %CELL = (
     '' => ' ',
-    split / /, 'ok = hash # late l time t size s bad b old o missing m link k known n minor v damaged d'
+    split / /,
+    'ok = hash # late l time t size s bad b docs c old o missing m link k known n minor v damaged d'
 );
 
 my %opt =
@@ -115,6 +116,7 @@ my %detail;
 
 # Files that differ somewhere: path => [problem, number of mirrors].
 my %differs;
+my $zips = 0;     # directories for unpacked archives
 
 # Entries of the files that are on the master. A slice of the hash would add others.
 sub known {
@@ -286,7 +288,7 @@ sub web_files {
             qq(url = "$url/$path"\noutput = "$to/$_"\n)
         } @files
     );
-    open my $fh, '-|', qw(curl -qsLR --create-dirs --connect-timeout 15 --max-time 90
+    open my $fh, '-|', qw(timeout --foreground 45m curl -qsLR --create-dirs --connect-timeout 15 --max-time 90
         --retry 2 --retry-max-time 60 --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
         '--rate', $RATE, '--max-filesize', $limit, '-K', "$to.curl",
         '-w', '%{http_code}.%{exitcode} %{url_effective} %{filename_effective}\n'
@@ -496,8 +498,12 @@ sub check_content {
         $copied = rsync_files($m->{rsync}, $rsync, @download) && $copied;
     }
     if ($m->{web} ne '-') {
-        my %answer = web_files($m->{web}, $web, 'timestamp', @{ $m->{web_files} });
-        my %code   = map { $_ => $answer{$_}[0] } keys %answer;
+
+        # A server that does not answer at first would make every download wait for a timeout.
+        my %answer = web_files($m->{web}, $web, 'timestamp');
+        %answer = (%answer, web_files($m->{web}, $web, @{ $m->{web_files} }))
+            if ($answer{timestamp}[0] // '') =~ /^200\./;
+        my %code = map { $_ => $answer{$_}[0] } keys %answer;
 
         # Web pages instead of files are a block such as a bot check, not a change.
         my @blocked = grep { $code{$_} eq '200.0' && is_page("$web/$_") } keys %code;
@@ -702,7 +708,7 @@ sub summary {
     my $failed   = $m->{is_partial} || !$m->{copied} || $few;
     my $modified = 0;
     while ($m->{column} =~ /[bs]/g) { $modified++ if is_critical($paths[$-[0]]) }
-    my $other = $n{bad} + $n{size} - $modified;
+    my $other = $n{bad} + $n{size} + $n{docs} - $modified;
 
     # Files in obsolete/ are no longer maintained, mirrors that lack them only get a warning.
     my $obsolete = 0;
@@ -751,7 +757,7 @@ sub summary {
         hashed       => $n{hash},
         differences  => join('; ',
             map { $n{$_} ? "$n{$_} $_" : () }
-                qw(bad size damaged missing old late time link extra known minor)),
+                qw(bad size docs damaged missing old late time link extra known minor)),
         notice => $m->{notice} // '',
     };
 }
@@ -993,25 +999,79 @@ sub check_mirrors {
     return;
 }
 
-# Compare copies with the master's: broken archives are damaged, harmless changes minor.
+# Compare copies with the master's and keep what explains the difference.
 sub explain {
     my ($m) = @_;
-    my @copies = @{ $m->{copies} // [] };
-    return if !@copies || grep { $busy{$_} } servers({ rsync => $MASTER, web => '-' });
+    my @copies = @{ $m->{copies} // [] } or return;
     make_path($evidence);
     rsync_files($MASTER, "$evidence/master", grep { !-e "$evidence/master/$_" } @copies);
     unlink "$evidence/master.files";
     for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
         my ($copy) = grep { -f } map { evidence_of($m->{name}) . "/$_/$path" } qw(rsync web);
-        next if !$copy;
-        my $ours = "$evidence/master/$path";
-        my ($code, $kind) = !intact($copy)
-            && intact($ours) ? ('damaged', 'fails its own check') : ('minor', minor($ours, $copy));
+        my ($code, $kind) = $copy ? classify("$evidence/master/$path", $copy, $path) : ();
         next if !$kind;
         substr($m->{column}, $master{$path}[2], 1) = $CELL{$code};
         $m->{details}{$path} = "$kind, $m->{details}{$path}";
     }
     return;
+}
+
+# What a changed copy is: damaged, minor, docs if only documentation changed, or bad with the
+# changed line. Zip files are compared member by member.
+sub classify {
+    my ($ours, $copy, $path) = @_;
+    return                                    if !-f $ours;
+    return ('damaged', 'fails its own check') if !intact($copy) && intact($ours);
+    my $kind = minor($ours, $copy);
+    return ('minor', $kind) if $kind;
+    my ($a, $b) = map { slurp($_) } $ours, $copy;
+    my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
+    return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text;
+    return (is_critical($path) ? 'bad' : 'docs', changed_line($a, $b)) if $a =~ $text;
+    my ($bytes) = $path =~ /\.zip$/i && command(qw(unzip -Zt), $copy) =~ /(\d+) bytes uncompressed/;
+    return if !$bytes || $bytes > 1e9;    # also no zip bombs
+    my @dir = map { "$tmp/zip" . $zips++ } 1, 2;
+    system 'sh', '-c', 'unzip -qq -o "$1" -d "$2" >/dev/null 2>&1', 'sh', $_->[0], $_->[1]
+        for [$ours, $dir[0]],
+        [$copy, $dir[1]];
+    my (%seen, @found);
+
+    for my $file (
+        grep { !$seen{$_}++ } map {
+            my $d = $_;
+            map { substr $_, length "$d/" } files_in($d)
+        } @dir
+        )
+    {
+        my ($x, $y) = map { "$_/$file" } @dir;
+        next if -f $x && -f $y && md5($x) eq md5($y);
+        my ($code, $what) = -f $x && -f $y ? classify($x, $y, $file) : ('bad', 'added or removed');
+        push @found, [$code // (is_critical($file) ? 'bad' : 'docs'), "$file: " . ($what // 'other content')];
+    }
+    remove_tree(@dir);
+    my ($worst) = map {
+        my $c = $_;
+        grep { $_->[0] eq $c } @found
+    } qw(bad docs damaged minor);
+    return $worst ? @$worst : ('minor', 'only the zip directory differs');
+}
+
+sub files_in {
+    my @files;
+    find({ no_chdir => 1, wanted => sub { push @files, $_ if -f && !-l } }, $_[0]) if -d $_[0];
+    return @files;
+}
+
+sub command {
+    open my $fh, '-|', @_ or return '';
+    return join '', <$fh>;
+}
+
+# The first line that differs, for the findings.
+sub changed_line {
+    my @lines = map  { [split /\n/] } @_;
+    my ($n)   = grep { ($lines[0][$_] // '') ne ($lines[1][$_] // '') } 0 .. max map { $#$_ } @lines;
+    return sprintf 'line %d is now "%s"', $n + 1, substr(($lines[1][$n] // '') =~ s/[^\x20-\x7e]/?/gr, 0, 80);
 }
 
 # Whether an archive passes its own checks; the module misses broken zip headers.
@@ -1068,9 +1128,9 @@ sub forgive_recent {
     my @gone = map { $master{$_}[2] } grep { $rewritten{ dirname($_) } } @paths;
     for my $m (@mirrors) {
         my $saved = $is_unsaved{ $m->{name} } // $m;
-        next if $saved->{column} !~ /[bsmo]/;
-        substr($saved->{column}, $_, 1) =~ s/[bsmo]/$CELL{late}/ for @at;
-        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/      for @gone;
+        next if $saved->{column} !~ /[bscmo]/;
+        substr($saved->{column}, $_, 1) =~ s/[bscmo]/$CELL{late}/ for @at;
+        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/       for @gone;
         push @unsaved, $saved if !$is_unsaved{ $m->{name} };
     }
     return;
@@ -1152,7 +1212,7 @@ sub tidy_evidence {
                 return push @master, [$_, $path] if $dir eq "$evidence/master";
                 my ($name, $here) = ($name{$dir}, $master{ $path =~ s{^(web|rsync)/}{}r });
                 my $cell = $name && $here ? substr $column{$name}, $here->[2], 1 : '';
-                $cell =~ /[bsovd]/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
+                $cell =~ /[bscovd]/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
             }
         },
         $evidence

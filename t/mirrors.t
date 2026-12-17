@@ -7,7 +7,8 @@ use File::Basename qw(dirname);
 use File::Path     qw(make_path);
 use File::Temp     qw(tempdir);
 use HTTP::Daemon;
-use POSIX ();
+use IO::Compress::Zip qw($ZipError);
+use POSIX             ();
 use Test::More;
 use Time::HiRes qw(sleep);
 use Text::CSV   ();
@@ -347,8 +348,8 @@ is_deeply [@{ $status{good} }{qw(warning verified)}], ['', '100.00%'], 'no warni
 
 # Details of differences
 like $cell{'c/two.sty'}{older}, qr{^old size=6 time=\d{4}/\d\d/\d\d [\d:]{8} md5=[0-9a-f]{32}$}, 'older file';
-like $cell{'c/two.sty'}{future}, qr{^bad size=4 .*md5=}, 'modified file';
-like $cell{'c/more.sty'}{fresh}, qr{^late size=5 },      'recent file';
+like $cell{'c/two.sty'}{future}, qr{^bad line 1 is now "bad", size=4 .*md5=}, 'modified file';
+like $cell{'c/more.sty'}{fresh}, qr{^late size=5 },                           'recent file';
 my %row = map { $_->{path} => $_ } @$rows;
 is_deeply [@{ $row{'c/two.sty'} }{qw(problem differs)}],  ['SECURITY', 4], 'file with problems';
 is_deeply [@{ $row{'CTAN.sites'} }{qw(problem differs)}], ['',         0], 'file without problems';
@@ -396,6 +397,38 @@ settle('crlf/c');
 is_deeply [check('minor', "$rsync/crlf")], [0, { crlf => 'OK 1 minor' }], 'line endings';
 my ($crlf) = grep { $_->{path} eq 'c/two.sty' } @{ read_csv('minor') };
 like $crlf->{"$rsync/crlf"}, qr/^minor line endings, size=20/, 'kind of difference';
+
+# Only a changed line in a file that TeX reads is a modification, and it is named. Zip files
+# are compared member by member, and garbled bytes in a text file are damage.
+sub zipped {
+    my ($to,    %member) = @_;
+    my ($first, @rest)   = sort keys %member;
+    make_path(dirname("$www/$to"));
+    my $zip = IO::Compress::Zip->new("$www/$to", Name => $first) or die $ZipError;
+    $zip->print($member{$first});
+    for (@rest) { $zip->newStream(Name => $_); $zip->print($member{$_}) }
+    $zip->close;
+    return;
+}
+
+system 'cp', '-a', "$www/master", "$www/$_" for qw(zmaster zsty zpdf zgarble);
+for (qw(zmaster zsty zpdf zgarble)) {
+    zipped("$_/z/z.zip", 'z.sty' => "\\def\\z{1}\n", 'z.pdf' => "%PDF-1.4 one\n");
+    utime $now - 30 * $day, $now - 30 * $day, "$www/$_/z/z.zip";
+}
+zipped('zsty/z/z.zip', 'z.sty' => "\\def\\z{2}\n", 'z.pdf' => "%PDF-1.4 one\n");
+zipped('zpdf/z/z.zip', 'z.sty' => "\\def\\z{1}\n", 'z.pdf' => "%PDF-1.4 two\n");
+spew('zgarble/c/two.sty', "content\0\1\2\3two.sty\n", 20 * $day);
+utime $now - 20 * $day, $now - 20 * $day, map { "$www/$_/z/z.zip" } qw(zsty zpdf);
+settle(map { ("$_/z", "$_/c") } qw(zmaster zsty zpdf zgarble));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/zmaster";
+    is_deeply [check('zip', map { "$rsync/$_" } qw(zsty zpdf zgarble))],
+        [1, { zsty => 'MODIFIED 1 bad', zpdf => 'DIFFERS 1 docs', zgarble => 'DAMAGED 1 damaged' }],
+        'changes are explained';
+    my ($z) = grep { $_->{path} eq 'z/z.zip' } @{ read_csv('zip') };
+    like $z->{"$rsync/zsty"}, qr/^bad z\.sty: line 1 is now "\\def\\z\{2\}"/, 'the changed line is named';
+}
 
 # A package update can bring files with old times: a mirror without them is late,
 # not missing or outdated. A package is a directory with a zip of it beside it.
@@ -462,7 +495,7 @@ settle('master/c');
 system 'cp', '-a', "$www/master", "$www/docs";
 spew('docs/c/manual.pdf', "MANUAL\n", 30 * $day);
 settle('docs/c');
-is_deeply [check('docs', "$rsync/docs")], [0, { docs => 'DIFFERS 1 bad' }], 'documentation differs';
+is_deeply [check('docs', "$rsync/docs")], [0, { docs => 'DIFFERS 1 docs' }], 'documentation differs';
 is read_csv('docs.mirrors')->[0]{warning}, '1 other documents or images differ', 'no security warning';
 
 done_testing;
