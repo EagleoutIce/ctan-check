@@ -42,11 +42,18 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           RUNNING: ${{ inputs.running }}
+        # A running check gets a link, and an end time from how long the last one took.
         run: |
-          others=$(gh run list -w check.yml -s in_progress --json event,databaseId \
-            -q "[.[] | select(.event != \"push\" and .event != \"pull_request\" and .databaseId != ${{ github.run_id }})] | length")
+          runs=$(gh run list -w check.yml -L 30 --json databaseId,url,event,status,conclusion,startedAt,updatedAt |
+            jq '[.[] | select(.event == "schedule" or .event == "workflow_dispatch")]')
+          read -r CHECK_URL CHECK_START < <(jq -r --argjson id "${{ github.run_id }}" --arg running "$RUNNING" \
+            '[.[] | select(.status == "in_progress" and ($running == "true" or .databaseId != $id))][0]
+             // empty | "\(.url) \(.startedAt | fromdateiso8601)"' <<<"$runs") || true
+          CHECK_TOOK=$(jq -r '[.[] | select(.conclusion == "success")
+            | (.updatedAt | fromdateiso8601) - (.startedAt | fromdateiso8601)][0] // empty' <<<"$runs")
+          export CHECK_URL CHECK_START CHECK_TOOK
           flag=
-          [[ $RUNNING == true || $others != 0 ]] && flag=-r
+          [[ -n $CHECK_URL ]] && flag=-r
           site/build $flag ctan-check.csv mirrors.csv history _site
       # A run can deploy twice, so the artifacts need their own names.
       - uses: actions/upload-pages-artifact@v5

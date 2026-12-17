@@ -200,6 +200,15 @@ my @counts = map { "$count{$_} $_" } grep { $count{$_} } @order;
 my $counts = join ', ', map { /^\d+ (.*)/; qq(<span class="$1">$_</span>) } @counts;
 my $last   = (sort map { $_->{checked} } @list)[-1] // '';
 
+# While a check runs: a link to it, and when it ends if it takes as long as the last one.
+my ($start, $took) = map { $ENV{$_} // 0 } qw(CHECK_START CHECK_TOOK);
+my $check = $ENV{CHECK_URL} ? qq(<a href="@{[html($ENV{CHECK_URL})]}">A check</a>) : 'A check';
+my $eta =
+    $start && $took
+    ? strftime(', expected to end around %H:%M UTC', gmtime $start + $took)
+    . sprintf(' (ETA +%.1fh)', max(0, $start + $took - time) / 3600)
+    : '';
+
 # Add this run to the history. Older, missing and moved files are only counted,
 # to keep it small.
 my @MIRROR = qw(mirror status checked verified hashed hours_behind differences warning);
@@ -335,7 +344,7 @@ page(
     fill(
         'intro.html',
         running => $running
-        ? '<p class="running">A check is running now. The results below are from the last one.</p>'
+        ? qq(<p class="running">$check is running now$eta. The results below are from the last one and may be stale.</p>)
         : '',
         last   => $last =~ s/T/ /r =~ s/:\d\dZ/ UTC/r,
         next   => strftime('%Y-%m-%d %H:%M UTC', gmtime $next),
@@ -346,7 +355,7 @@ page(
         [
             'Status', 'Since', 'Mirror', 'HTTP(S)', 'rsync', 'Server hashes',
             'Official',
-            ['num', 'Hours behind'],
+            ['num', 'Hours<br>behind'],
             ['num', 'Verified'], 'Comments'
         ],
         map {
