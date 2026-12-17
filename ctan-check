@@ -513,8 +513,10 @@ sub check_content {
             @blocked && 'answers with a web page instead of files';
         my %other = map { $_ => 1 } grep { $_ ne host($m->{web}) } map { host($_->[1]) } values %answer;
         $m->{notice} = join '; ', grep { $_ } $m->{notice}, map { "redirects to $_" } sort keys %other;
+
+        # A download that did not end, also when it was stopped, leaves part of a file.
+        unlink map { "$web/$_" } grep { ($code{$_} // '') ne '200.0' } @{ $m->{web_files} };
         for my $path (keys %code) {
-            unlink "$web/$path" if $code{$path} ne '200.0';
             $found{$path} = 'bad'     if $code{$path} eq '200.63';         # larger than any chosen file
             $found{$path} = 'missing' if $code{$path} =~ /^(404|410)\./;
         }
@@ -525,8 +527,8 @@ sub check_content {
         if (@gone) {
             sleep $AGAIN;
             my %again = web_files($m->{web}, $web, @gone);
-            for my $path (keys %again) {
-                my $code = $again{$path}[0];
+            for my $path (@gone) {
+                my $code = $again{$path}[0] // '';
                 unlink "$web/$path" if $code ne '200.0';
                 next                if $code =~ /^(404|410)\./;
                 delete $found{$path};
@@ -1020,11 +1022,13 @@ sub explain {
 # changed line. Zip files are compared member by member.
 sub classify {
     my ($ours, $copy, $path) = @_;
-    return                                    if !-f $ours;
+    return if !-f $ours;
+    my ($a, $b) = map { slurp($_) } $ours, $copy;
+    return ('damaged', sprintf 'cut off after %d bytes', length $b)
+        if length $b < length $a && $b eq substr $a, 0, length $b;
     return ('damaged', 'fails its own check') if !intact($copy) && intact($ours);
     my $kind = minor($ours, $copy);
     return ('minor', $kind) if $kind;
-    my ($a, $b) = map { slurp($_) } $ours, $copy;
     my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
     return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text;
     return (is_critical($path) ? 'bad' : 'docs', changed_line($a, $b)) if $a =~ $text;
@@ -1076,7 +1080,7 @@ sub changed_line {
 
 # Whether an archive passes its own checks; the module misses broken zip headers.
 sub intact {
-    return !system 'sh', '-c', 'unzip -tqq "$1" >/dev/null 2>&1', 'sh', $_[0] if $_[0] =~ /\.zip$/i;
+    return system('sh', '-c', 'unzip -tqq "$1" >/dev/null 2>&1', 'sh', $_[0]) >> 8 <= 1 if $_[0] =~ /\.zip$/i;
     my $file = IO::Uncompress::AnyUncompress->new($_[0], Transparent => 0, MultiStream => 1, Strict => 1)
         or return 1;
     my $buffer;

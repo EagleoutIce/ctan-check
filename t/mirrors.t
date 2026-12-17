@@ -411,8 +411,8 @@ sub zipped {
     return;
 }
 
-system 'cp', '-a', "$www/master", "$www/$_" for qw(zmaster zsty zpdf zgarble);
-for (qw(zmaster zsty zpdf zgarble)) {
+system 'cp', '-a', "$www/master", "$www/$_" for qw(zmaster zsty zpdf zgarble zcut);
+for (qw(zmaster zsty zpdf zgarble zcut)) {
     zipped("$_/z/z.zip", 'z.sty' => "\\def\\z{1}\n", 'z.pdf' => "%PDF-1.4 one\n");
     utime $now - 30 * $day, $now - 30 * $day, "$www/$_/z/z.zip";
 }
@@ -420,11 +420,20 @@ zipped('zsty/z/z.zip', 'z.sty' => "\\def\\z{2}\n", 'z.pdf' => "%PDF-1.4 one\n");
 zipped('zpdf/z/z.zip', 'z.sty' => "\\def\\z{1}\n", 'z.pdf' => "%PDF-1.4 two\n");
 spew('zgarble/c/two.sty', "content\0\1\2\3two.sty\n", 20 * $day);
 utime $now - 20 * $day, $now - 20 * $day, map { "$www/$_/z/z.zip" } qw(zsty zpdf);
-settle(map { ("$_/z", "$_/c") } qw(zmaster zsty zpdf zgarble));
+spew('zcut/c/two.sty', "content of", 20 * $day);
+settle(map { ("$_/z", "$_/c") } qw(zmaster zsty zpdf zgarble zcut));
 {
     local $ENV{CTAN_MASTER} = "$rsync/zmaster";
-    is_deeply [check('zip', map { "$rsync/$_" } qw(zsty zpdf zgarble))],
-        [1, { zsty => 'MODIFIED 1 bad', zpdf => 'DIFFERS 1 docs', zgarble => 'DAMAGED 1 damaged' }],
+    is_deeply [check('zip', map { "$rsync/$_" } qw(zsty zpdf zgarble zcut))],
+        [
+        1,
+        {
+            zsty    => 'MODIFIED 1 bad',
+            zpdf    => 'DIFFERS 1 docs',
+            zgarble => 'DAMAGED 1 damaged',
+            zcut    => 'DAMAGED 1 damaged'
+        }
+        ],
         'changes are explained';
     my ($z) = grep { $_->{path} eq 'z/z.zip' } @{ read_csv('zip') };
     like $z->{"$rsync/zsty"}, qr/^bad z\.sty: line 1 is now "\\def\\z\{2\}"/, 'the changed line is named';
