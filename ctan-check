@@ -31,8 +31,9 @@ my $KEY_URL = 'https://tug.org/texlive/files/texlive.asc';
 my $KEY     = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
 my $TLPDB   = 'systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512';
 my @RSYNC   = qw(timeout --foreground 1h rsync --timeout=300 --contimeout=30);
-my $SAVE    = $ENV{CTAN_SAVE} // 600;
-my @FILE    = qw(path size modified md5);
+my $SAVE    = $ENV{CTAN_SAVE}  // 600;
+my $AGAIN   = $ENV{CTAN_AGAIN} // 60;
+my @FILE   = qw(path size modified md5);
 my @MIRROR = qw(web rsync official protocols checked status warning verified web_check rsync_check server_hash
     hours_behind listed hashed differences notice);
 
@@ -128,11 +129,13 @@ my $base     = $opt{o} =~ s/\.csv$//r;
 my $evidence = "$base.evidence";
 
 # What is known about the master.
-my %master;    # path => [size or link target, time, index, MD5]
-my @paths;     # index => path
-my %dir;       # directory => time
-my %moved;     # files that changed during the check
-my $now;       # time of the last update
+my %master;       # path => [size or link target, time, index, MD5]
+my @paths;        # index => path
+my %dir;          # directory => time
+my %package;      # package directory => newest time in it
+my %moved;        # files that changed during the check
+my %rewritten;    # directories that changed during the check
+my $now;          # time of the last update
 
 # Results: mirror => cells, path => mirror => cell, mirror => row.
 my (%column, %extra, %mirror);
@@ -221,6 +224,7 @@ sub parallel {
             defined(my $pid = fork) or fail("cannot fork: $!");
             if ($pid) { $child{$pid} = $m; $m->{started} = time; $busy{$_}++ for servers($m); next }
             setpgrp;
+            srand;    # else every mirror gets the same random files
             $SIG{INT} = $SIG{TERM} = 'DEFAULT';
             open STDERR, '>', '/dev/null';
             eval { store($work->($m), "$m->{dir}/result") } or note("$m->{name}: $@");
@@ -332,7 +336,7 @@ sub web_files {
             qq(url = "$url/$path"\noutput = "$to/$_"\n)
         } @files
     );
-    open my $fh, '-|', qw(curl -qsLR --create-dirs --fail-early --connect-timeout 15 --max-time 90
+    open my $fh, '-|', qw(curl -qsLR --create-dirs --connect-timeout 15 --max-time 90
         --retry 2 --retry-max-time 60 --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
         '--rate', $RATE, '--max-filesize', $limit, '-K', "$to.curl",
         '-w', '%{http_code}.%{exitcode} %{url_effective} %{filename_effective}\n'
@@ -499,8 +503,8 @@ sub unverified {
             my $there = $m->{delta}{$path} // next;
             push @first, $path if $there->[0] eq $master{$path}[0];
         }
-        elsif ($cell eq $CELL{bad}) { push @first, $path }
-        else                        { push @rest,  $path }
+        elsif ($cell =~ /^[\Q$CELL{bad}$CELL{missing}\E]$/) { push @first, $path }
+        else                                                { push @rest,  $path }
     }
     @rest = shuffle(@rest) if !$m->{checksum};
     return @first, (grep { is_download($_) } @rest), grep { !is_download($_) } @rest;
@@ -574,6 +578,20 @@ sub check_content {
             $found{$path} = 'missing' if $code{$path} =~ /^(404|410)\./;
         }
         $answers = grep { /^(200\.0|200\.63|404\..*|410\..*)$/ } values %code;
+
+        # A mirror can be in the middle of a sync, or answer wrongly once: ask again later.
+        my @gone = grep { ($found{$_} // '') eq 'missing' } keys %code;
+        if (@gone) {
+            sleep $AGAIN;
+            my %again = web_files($m->{web}, $web, @gone);
+            for my $path (keys %again) {
+                my $code = $again{$path}[0];
+                unlink "$web/$path" if $code ne '200.0';
+                next                if $code =~ /^(404|410)\./;
+                delete $found{$path};
+                $found{$path} = 'bad' if $code eq '200.63';
+            }
+        }
     }
     delete $found{timestamp};
 
@@ -676,6 +694,18 @@ sub resized {
     return splice @files, 0, $opt{n};
 }
 
+# Packages on CTAN are a directory with a zip of it beside it. Returns the package
+# directory of a file, if it is in one.
+sub package_of {
+    my ($path) = @_;
+    my $dir = $path =~ s/\.zip$//r;
+    return $dir if $dir ne $path && exists $dir{$dir};
+    while (($dir = dirname($dir)) ne '.') {
+        return $dir if $master{"$dir.zip"} && exists $dir{$dir};
+    }
+    return;
+}
+
 # Turn the differences of a mirror into a new column. Returns path => finding,
 # the column, files the master does not have, and the hours since the last sync.
 sub judge {
@@ -687,7 +717,11 @@ sub judge {
 
     # New files can have old times, but their directory then has a new one.
     my $recent = sub { $moved{ $_[0] } || $_[1] gt $cut };
-    my $busy   = sub { $moved{ $_[0] } || ($dir{ dirname($_[0]) } // '') gt $cut };
+    my $busy   = sub {
+        $moved{ $_[0] }
+            || ($dir{ dirname($_[0]) } // '') gt $cut
+            || ($package{ package_of($_[0]) // '' } // '') gt $cut;
+    };
 
     # Differences in size and time.
     my (%code, %extra);
@@ -723,6 +757,12 @@ sub judge {
     return \%code, column => $column, extra => \%extra, lag => $lag;
 }
 
+# A count of files, such as "1 old file" or "2 old files".
+sub files {
+    my ($count, $kind) = @_;
+    return join ' ', $count, $kind // (), $count == 1 ? 'file' : 'files';
+}
+
 # The result of a mirror for its row. The most serious finding is the status.
 sub summary {
     my ($m) = @_;
@@ -739,13 +779,18 @@ sub summary {
     my $modified = 0;
     while ($m->{column} =~ /[bs]/g) { $modified++ if is_critical($paths[$-[0]]) }
     my $other = $n{bad} + $n{size} - $modified;
+
+    # Files in obsolete/ are no longer maintained, mirrors that lack them only get a warning.
+    my $obsolete = 0;
+    while ($m->{column} =~ /m/g) { $obsolete++ if $paths[$-[0]] =~ m{^obsolete/} }
+    my $missing = $n{missing} - $obsolete;
     my $status =
           $m->{is_partial}                         ? 'INCOMPLETE'
         : $modified                                ? 'MODIFIED'
         : $n{damaged}                              ? 'DAMAGED'
         : $other                                   ? 'DIFFERS'
         : "$web$rsync" !~ /ok/                     ? 'DOWN'
-        : $n{missing}                              ? 'MISSING'
+        : $missing                                 ? 'MISSING'
         : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
         : $failed                                  ? 'INCOMPLETE'
         :                                            'OK';
@@ -757,14 +802,15 @@ sub summary {
     );
     my $warning = join '; ',
         (
-        $modified                               ? "SECURITY: $modified modified files"        : (),
+        $modified                               ? "SECURITY: " . files($modified, 'modified') : (),
         @failed                                 ? 'not fully checked: ' . join(', ', @failed) : (),
         $rsync eq 'failed'                      ? 'rsync does not work'                       : (),
         $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
-        $n{damaged}                             ? "$n{damaged} damaged files"                 : (),
+        $n{damaged}                             ? files($n{damaged}, 'damaged')               : (),
         $other                                  ? "$other other documents or images differ"   : (),
-        $n{missing}                             ? "$n{missing} files missing"                 : (),
-        $n{old}                                 ? "$n{old} old files"                         : (),
+        $missing                                ? files($missing) . ' missing'                : (),
+        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'   : (),
+        $n{old}                                 ? files($n{old}, 'old')                       : (),
         $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                         : (),
         );
     my $files = grep { $_->[0] =~ /^\d/ } values %master;
@@ -945,7 +991,8 @@ sub find_moved {
         $MASTER,
         sub {
             my ($path, $size, $time, $type) = @_;
-            $now{$path} = 1 if $type ne 'd' && (delete $before{$path} // '') ne "$size $time";
+            $rewritten{$path} = 1 if $type eq 'd' && ($dir{$path}           // '') ne $time;
+            $now{$path}       = 1 if $type ne 'd' && (delete $before{$path} // '') ne "$size $time";
         }
     );
     if (!$done) { note('cannot list the master again, recent changes may show up as differences'); return }
@@ -1109,10 +1156,15 @@ sub forgive_recent {
     my %is_unsaved = map { $_->{name} => $_ } @unsaved;
     find_moved();
     my @at = map { $_->[2] } known(keys %moved);
+
+    # The master can write a directory anew, such as install/, with the same files:
+    # mirrors that sync meanwhile lack them for a while.
+    my @gone = map { $master{$_}[2] } grep { $rewritten{ dirname($_) } } @paths;
     for my $m (@mirrors) {
         my $saved = $is_unsaved{ $m->{name} } // $m;
         next if $saved->{column} !~ /[bsmo]/;
         substr($saved->{column}, $_, 1) =~ s/[bsmo]/$CELL{late}/ for @at;
+        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/      for @gone;
         push @unsaved, $saved if !$is_unsaved{ $m->{name} };
     }
     return;
@@ -1136,6 +1188,14 @@ sub read_master {
     ) or fail("cannot list $MASTER");
     @paths = sort keys %master;
     $master{ $paths[$_] }[2] = $_ for 0 .. $#paths;
+
+    # An update of a package can bring files with older times, so the newest time
+    # in a package counts for all its files.
+    for my $path (@paths, keys %dir) {
+        my $root = package_of($path) // next;
+        my $time = $master{$path} ? $master{$path}[1] : $dir{$path};
+        $package{$root} = $time if ($package{$root} // '') lt $time;
+    }
     note(@paths . ' files and links on the master');
     return;
 }
@@ -1387,7 +1447,7 @@ mirror, differences, time of the check. The status is one of
     OK          no unexplained difference, files changed on the master in the
                 last day may still be missing
     OUTDATED    last sync is too old, or old versions of some files
-    MISSING     lacks files it should have
+    MISSING     lacks files it should have, outside obsolete/
     INCOMPLETE  the check was stopped, or many requests failed
     SKIPPED     banned this address, not checked
     DOWN        nothing could be fetched
@@ -1467,6 +1527,10 @@ Seconds between saving results, default 600.
 =item CTAN_RATE
 
 Request rate per mirror for curl, default C<1/s>.
+
+=item CTAN_AGAIN
+
+Seconds to wait before asking a mirror again for files it did not have, default 60.
 
 =back
 

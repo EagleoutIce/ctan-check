@@ -17,7 +17,17 @@ Needs Perl, curl 7.84+, rsync, gpgv and the modules in `cpanfile`
 - Mirrors with rsync hash all files themselves, so nothing is downloaded.
   `-b 5` stops after 5 GB per mirror and goes on in the next run.
 - Other mirrors serve random files and archives over HTTP(S), 1000 per run.
+  Files that were verified are not asked for again while they stay the same, so
+  each run checks new ones. All 70 GB over HTTP(S) would take days per mirror.
 - Files updated in the last 24 hours, and older versions, count as outdated.
+- A package is a directory with a zip of it beside it. When one of its files is
+  new, all of them count as new, as updates bring files with older times.
+- Files a mirror lacks over HTTP(S) are asked for again a minute later, and are
+  the first to be checked in the next run.
+- Each mirror gets its own random sample of files.
+- Missing files in `obsolete/` only give a warning. Their content is still checked.
+- Files in a directory that the master wrote anew during the check, such as
+  `install/`, are not counted as missing.
 - Differences in line endings, dates or gzip headers count as minor, broken
   archives as damaged.
 - Each server gets one connection at a time and one web request per second.
@@ -33,7 +43,7 @@ Needs Perl, curl 7.84+, rsync, gpgv and the modules in `cpanfile`
 
 Results are reused for 5 days (`-d`) and saved while running.
 
-The latest results of the weekly check are at
+The latest results of the daily check are at
 <https://eagleoutice.github.io/ctan-check/>, with a page per mirror that explains each finding and
 links a diff. `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
 the findings to `history/`.

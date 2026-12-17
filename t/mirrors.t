@@ -150,6 +150,7 @@ local $ENV{CTAN_MIRRORS} = "$tmp/mirrors.csv";
 local $ENV{CTAN_CACHE}   = "$tmp/cache";
 local $ENV{CTAN_RATE}    = '50/s';
 local $ENV{CTAN_SAVE}    = 0;
+local $ENV{CTAN_AGAIN}   = 0;
 
 # Returns the exit code and mirror => "status differences".
 sub check {
@@ -339,7 +340,7 @@ is_deeply [@{ $status{down} }{qw(web_check rsync_check)}], [qw(failed failed)],
 # Warnings
 is $rows->[0]{problem}, 'SECURITY', 'modified files come first';
 my $first = read_csv('both.mirrors')->[0];
-like $first->{warning}, qr/^SECURITY: 1 modified files/, 'modified mirrors come first';
+like $first->{warning}, qr/^SECURITY: 1 modified file\b/, 'modified mirrors come first';
 like $status{down}{warning}, qr/^not fully checked: no answer over HTTP\(S\); rsync does not work$/,
     'failures give a warning';
 is_deeply [@{ $status{good} }{qw(warning verified)}], ['', '100.00%'], 'no warning for a good mirror';
@@ -395,6 +396,23 @@ settle('crlf/c');
 is_deeply [check('minor', "$rsync/crlf")], [0, { crlf => 'OK 1 minor' }], 'line endings';
 my ($crlf) = grep { $_->{path} eq 'c/two.sty' } @{ read_csv('minor') };
 like $crlf->{"$rsync/crlf"}, qr/^minor line endings, size=20/, 'kind of difference';
+
+# A package update can bring files with old times: a mirror without them is late,
+# not missing or outdated. A package is a directory with a zip of it beside it.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(update behind);
+spew("$_/p/main.sty",            "main, version 1\n", 30 * $day) for qw(update behind);
+spew("$_/p.zip",                 "zip, version 1\n",  30 * $day) for qw(update behind);
+spew('update/p/main.sty',        "main, version 2\n", $day / 8);
+spew('update/p.zip',             "zip, version 2\n",  $day / 8);
+spew('update/p/added.def',       "added\n",           20 * $day);
+spew('update/obsolete/gone.txt', "gone\n",            20 * $day);
+settle((map { "$_/p" } qw(update behind)), "update/obsolete");
+{
+    local $ENV{CTAN_MASTER} = "$rsync/update";
+    my ($code, $got) = check('package', "$rsync/behind");
+    is_deeply [$code, $got], [0, { behind => 'OK 1 missing; 3 late' }],
+        'package update is late, obsolete is no problem';
+}
 
 # Mirrors that banned this address are left alone.
 open my $ban, '>', "$tmp/banned.mirrors.csv" or die $!;
