@@ -236,6 +236,12 @@ is_deeply [check('web', map { "$web/$_" } qw(good tampered huge missing))],
     ],
     'web only';
 
+# A finding that cannot be checked again, as the download fails, is no finding any more.
+chmod 0, "$www/tampered/c/old.sty";
+my ($again) = check('web', qw(-d 0), "$web/tampered");
+chmod 0644, "$www/tampered/c/old.sty";
+is $again, 0, 'a finding that cannot be checked again is dropped';
+
 is_deeply [check('rsync', "$rsync/good")], [0, { good => 'OK' }], 'rsync only';
 
 # Differences that were looked at do not count, but only with the same content.

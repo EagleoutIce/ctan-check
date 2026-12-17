@@ -685,6 +685,11 @@ sub judge {
         $code{$path} = $is;
     }
     substr($column, $master{$_}[2], 1) = $CELL{ $code{$_} } for keys %code;
+
+    # A finding that could not be checked again, as the download failed, is no finding any more.
+    substr($column, $master{$_}[2], 1) = $CELL{''}
+        for grep { $master{$_} && !exists $code{$_} && substr($column, $master{$_}[2], 1) =~ /[bc]/ }
+        @{ $m->{web_files} // [] };
     return \%code, column => $column, extra => \%extra, lag => $lag;
 }
 
@@ -1033,7 +1038,7 @@ sub classify {
     return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text;
     return (is_critical($path) ? 'bad' : 'docs', changed_line($a, $b)) if $a =~ $text;
     my ($bytes) = $path =~ /\.zip$/i && command(qw(unzip -Zt), $copy) =~ /(\d+) bytes uncompressed/;
-    return if !$bytes || $bytes > 1e9;    # also no zip bombs
+    return is_critical($path) ? () : ('docs', 'other content') if !$bytes || $bytes > 1e9;    # no zip bombs
     my @dir = map { "$tmp/zip" . $zips++ } 1, 2;
     system 'sh', '-c', 'unzip -qq -o "$1" -d "$2" >/dev/null 2>&1', 'sh', $_->[0], $_->[1]
         for [$ours, $dir[0]],
