@@ -143,6 +143,30 @@ sub background_child {
                     next;
                 }
 
+                # A web server that runs PHP files, which print something new each time.
+                if ($path =~ m{^/php/.*\.php$}) {
+                    $client->send_response(
+                        HTTP::Response->new(200, 'OK', [], "cat says meow $$ " . rand . "\n"));
+                    next;
+                }
+
+                # Servers that put their own header and footer around each page, one with a script.
+                if ($path =~ m{^/(wrapping|wrapscript)/.*\.html$}) {
+                    my $add = $1 eq 'wrapping' ? '' : '<script src="/track.js"></script>';
+                    open my $fh, '<', "$www$path" or die $!;
+                    my $page = join '', <$fh>;
+                    $client->send_response(
+                        HTTP::Response->new(
+                            200,
+                            'OK',
+                            [],
+                            "<!DOCTYPE html>\n<html><head>$add<title>mirror</title></head>\n"
+                                . "<body><h1>mirror</h1>\n$page<footer>admin</footer></body></html>\n"
+                        )
+                    );
+                    next;
+                }
+
                 # Like Cloudflare, with something new in each web page.
                 if ($path =~ m{^/(cloudflare|rewriting)/.*\.html$}) {
                     my $add =
@@ -510,16 +534,75 @@ like(
 system 'cp', '-a', "$www/master", "$www/pages";
 spew('pages/c/doc.html', "<html><body>\ntext\n</body></html>\n", 20 * $day);
 settle('pages/c');
-system 'cp', '-a', "$www/pages", "$www/$_" for qw(cloudflare rewriting);
+system 'cp', '-a', "$www/pages", "$www/$_" for qw(cloudflare rewriting wrapping wrapscript);
 {
     local $ENV{CTAN_MASTER} = "$rsync/pages";
-    is_deeply [check('pages', map { "$web/$_" } qw(cloudflare rewriting))],
-        [0, { cloudflare => 'OK 1 minor', rewriting => 'DIFFERS 1 docs' }],
+    is_deeply [check('pages', map { "$web/$_" } qw(cloudflare rewriting wrapping wrapscript))],
+        [
+        0,
+        {
+            cloudflare => 'OK 1 minor',
+            rewriting  => 'DIFFERS 1 docs',
+            wrapping   => 'OK 1 minor',
+            wrapscript => 'DIFFERS 1 docs'
+        }
+        ],
         'changed web pages are not damaged';
     my ($page) = grep { $_->{path} eq 'c/doc.html' } @{ read_csv('pages') };
     my ($row)  = grep { $_->{web} =~ /cloudflare$/ } @{ read_csv('pages.mirrors') };
     is $row->{warning}, 'its server changes 1 web page (Cloudflare)', 'bot detection is mentioned';
     like $page->{"$web/cloudflare"}, qr/^minor a script for bot detection/, 'bot detection is named';
+    like $page->{"$web/wrapping"},   qr/^minor a header and footer that the server adds/, 'header is named';
+}
+
+# A web server that runs PHP files sends what they print, not the files, and that output can change
+# each time. The mirror did not change them.
+system 'cp', '-a', "$www/master", "$www/php";
+spew('php/c/main.php', qq(<?php\necho "cat says meow";\n?>\n), 30 * $day);
+settle('php/c');
+{
+    local $ENV{CTAN_MASTER} = "$rsync/php";
+    is_deeply [check('php', "$web/php")], [0, { php => 'DIFFERS 1 script' }], 'run scripts are no attack';
+    my ($php) = grep { $_->{path} eq 'c/main.php' } @{ read_csv('php') };
+    is $php->{problem}, 'check', 'no security finding';
+    like $php->{"$web/php"}, qr/^script the web server runs it/, 'running scripts is named';
+    my ($row) = grep { $_->{web} =~ /php$/ } @{ read_csv('php.mirrors') };
+    is $row->{warning}, 'its web server runs 1 script instead of sending it', 'warning';
+}
+
+# Changes only in comments, which TeX skips, are no attack. A comment that hides a line end, and
+# docstrip's guards, change what TeX reads. So do comments in files that change what % means.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(comments comment lineend guard catcode diz);
+spew("$_/c/note.sty", "\\def\\a{1}% one\n% about a\n\\def\\b{50\\%}\n", 30 * $day)
+    for qw(comments comment lineend guard catcode diz);
+spew("$_/c/note.dtx", "% \\section{A}\n%<*package>\n\\def\\c{}\n%</package>\n", 30 * $day)
+    for qw(comments comment lineend guard catcode diz);
+spew("$_/c/cat.sty", "\\catcode`\\%=12\n% 1\n", 30 * $day) for qw(comments comment lineend guard catcode diz);
+spew("$_/c/File_ID.diz", "http://www.example.com/\n", 30 * $day)
+    for qw(comments comment lineend guard catcode diz);
+spew('comment/c/note.sty', "\\def\\a{1}% two\n% about a, changed\n%\n\\def\\b{50\\%}\n", 20 * $day);
+spew('comment/c/note.dtx', "% \\section{B}\n%<*package>\n\\def\\c{}\n%</package>\n",     20 * $day);
+spew('lineend/c/note.sty', "\\def\\a{1}\n% about a\n\\def\\b{50\\%}\n",                  20 * $day);
+spew('guard/c/note.dtx',   "% \\section{A}\n%<*driver>\n\\def\\c{}\n%</package>\n",      20 * $day);
+spew('catcode/c/cat.sty',  "\\catcode`\\%=12\n% 2\n",                                    20 * $day);
+spew('diz/c/File_ID.diz',  "http://example.org/?\n",                                     20 * $day);
+settle(map { "$_/c" } qw(comments comment lineend guard catcode diz));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/comments";
+    is_deeply [check('comments', map { "$rsync/$_" } qw(comment lineend guard catcode diz))],
+        [
+        1,
+        {
+            comment => 'DIFFERS 2 comment',
+            lineend => 'MODIFIED 1 bad',
+            guard   => 'MODIFIED 1 bad',
+            catcode => 'MODIFIED 1 bad',
+            diz     => 'DIFFERS 1 docs'
+        }
+        ],
+        'changed comments are no attack';
+    my ($row) = grep { $_->{rsync} =~ /comment$/ } @{ read_csv('comments.mirrors') };
+    is $row->{warning}, '2 files with other comments', 'comments are named';
 }
 
 # Files that were not reached in the time for downloads are not failures.

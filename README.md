@@ -55,14 +55,21 @@ was stopped.
 - Files in a directory that the master wrote anew during the check, such as
   `install/`, are not counted as missing.
 - Differences in line endings, dates or gzip headers count as minor, broken
-  archives as damaged.
+  archives as damaged. So do headers and footers that a server puts around web
+  pages, unless they add scripts.
+- Files in which only TeX comments differ are not counted as modified. A
+  `%` at the end of a line and docstrip guards such as `%<*package>` still
+  count, and files that change `\catcode` or show text verbatim are not judged.
+- A web server that runs a PHP file sends its output, not the file: that is
+  not counted as modified or damaged, even if the output changes each time.
 - Each server gets one connection at a time and one web request per second.
 
 ## Output
 
 Status of a mirror, the worst finding first: MODIFIED (files that TeX reads or
 that run code differ), DAMAGED (broken archives), DIFFERS (documentation or
-pictures differ), MISSING (files missing, outside `obsolete/`), OUTDATED (behind,
+pictures differ, only TeX comments differ, or the web server runs PHP files
+instead of sending them), MISSING (files missing, outside `obsolete/`), OUTDATED (behind,
 or old versions), INCOMPLETE (stopped, or many requests failed), OK, BLOCKED (answers with a web page such as a
 bot check instead of files), DOWN.
 
@@ -70,7 +77,8 @@ Cells of `ctan-check.csv`: `ok` same size and time, `hash` same MD5, `late`
 recently updated, `time` only the time differs, `size` other size, `bad` other
 content, `old` older version, `missing`, `extra`, `link` link on one side only,
 `known` looked at and harmless, `minor` only line endings, dates or gzip header,
-`damaged` broken archive, empty for not checked. Differing cells add size, time
+`damaged` broken archive, `script` the web server runs the file (PHP) and sends
+what it prints, `comment` only TeX comments differ, empty for not checked. Differing cells add size, time
 and MD5 on the mirror. The column `problem` is `SECURITY` for `size` or `bad` in
 a file that TeX reads or that runs code, `check` for other findings.
 
@@ -88,6 +96,6 @@ Results are reused for 5 days (`-d`) and saved while running.
 
 The latest results of the daily check are at
 <https://eagleoutice.github.io/ctan-check/>, with a page per mirror that explains each finding and
-links a diff. Five machines check a fifth of the mirrors each (`CTAN_PART`), and `ctan-check -m`
+links a diff. Eight machines check an eighth of the mirrors each (`CTAN_PART`), and `ctan-check -m`
 puts their results together. `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
 the findings to `history/`.

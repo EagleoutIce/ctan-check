@@ -46,7 +46,7 @@ $ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 my %PROBLEM = (
     bad  => 'SECURITY',
     size => 'SECURITY',
-    map { $_ => 'check' } qw(docs old missing extra time known minor damaged)
+    map { $_ => 'check' } qw(docs script comment old missing extra time known minor damaged)
 );
 
 # Progress goes to STDERR.
@@ -64,7 +64,8 @@ sub fail { print {*STDERR} "ctan-check: @_\n"; exit 2 }
 my %CELL = (
     '' => ' ',
     split / /,
-    'ok = hash # late l time t size s bad b docs c old o missing m link k known n minor v damaged d'
+    'ok = hash # late l time t size s bad b docs c script r comment e old o missing m link k known n minor v '
+        . 'damaged d'
 );
 
 my %opt =
@@ -479,8 +480,8 @@ sub unverified {
             my $there = $m->{delta}{$path} // next;
             push @first, $path if $there->[0] eq $master{$path}[0];
         }
-        elsif ($cell =~ /[bcdmo]/) { push @first, $path }
-        else                       { push @rest,  $path }
+        elsif ($cell =~ /[bcdemor]/) { push @first, $path }
+        else                         { push @rest,  $path }
     }
 
     # Small files first: they are most files, and those that TeX reads.
@@ -750,7 +751,7 @@ sub judge {
 
     # A finding that could not be checked again, as the download failed, is no finding any more.
     substr($column, $master{$_}[2], 1) = $CELL{''}
-        for grep { $master{$_} && !exists $code{$_} && substr($column, $master{$_}[2], 1) =~ /[bcd]/ }
+        for grep { $master{$_} && !exists $code{$_} && substr($column, $master{$_}[2], 1) =~ /[bcder]/ }
         @{ $m->{web_files} // [] };
     return \%code, column => $column, extra => \%extra, lag => $lag;
 }
@@ -792,7 +793,7 @@ sub summary {
           $m->{is_partial}                         ? 'INCOMPLETE'
         : $modified                                ? 'MODIFIED'
         : $n{damaged}                              ? 'DAMAGED'
-        : $other                                   ? 'DIFFERS'
+        : $other || $n{script} || $n{comment}      ? 'DIFFERS'
         : "$web$rsync" !~ /ok/                     ? ($web eq 'blocked' ? 'BLOCKED' : 'DOWN')
         : $missing                                 ? 'MISSING'
         : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
@@ -825,10 +826,17 @@ sub summary {
         $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
         $n{damaged}                             ? files($n{damaged}, 'damaged')               : (),
         $other                                  ? "$other other documents or images differ"   : (),
-        $missing                                ? files($missing) . ' missing'                : (),
-        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'   : (),
-        $n{old}                                 ? files($n{old}, 'old')                       : (),
-        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                         : (),
+        $n{script}
+        ? "its web server runs $n{script} script"
+            . ($n{script} == 1 ? '' : 's')
+            . ' instead of sending '
+            . ($n{script} == 1 ? 'it' : 'them')
+        : (),
+        $n{comment}                   ? files($n{comment}) . ' with other comments' : (),
+        $missing                      ? files($missing) . ' missing'                : (),
+        $obsolete                     ? files($obsolete, 'obsolete') . ' missing'   : (),
+        $n{old}                       ? files($n{old}, 'old')                       : (),
+        $lag ne '' && $lag >= $opt{g} ? "$lag hours behind"                         : (),
         $changed
         ? "its server changes $changed web page"
             . ($changed == 1                       ? ''              : 's')
@@ -849,7 +857,7 @@ sub summary {
         hashed       => $n{hash},
         differences  => join('; ',
             map { $n{$_} ? "$n{$_} $_" : () }
-                qw(bad size docs damaged missing old late time link extra known minor)),
+                qw(bad size docs script comment damaged missing old late time link extra known minor)),
         notice => $m->{notice} // '',
     };
 }
@@ -1150,6 +1158,7 @@ sub explain {
     for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
         my ($copy) = grep { -f } map { evidence_of($m->{name}) . "/$_/$path" } qw(rsync web);
         my ($code, $kind) = $copy ? again($m, $path, $copy) : ();
+        ($code, $kind) = runs($path, "$evidence/master/$path", $copy)     if $copy && !$code;
         ($code, $kind) = classify("$evidence/master/$path", $copy, $path) if $copy && !$code;
         next if !$code;
         substr($m->{column}, $master{$path}[2], 1) = $CELL{$code};
@@ -1169,9 +1178,20 @@ sub again {
     my $md5 = md5("$to/$path");
     return ('hash', '') if $md5 eq $master{$path}[3];
 
-    # Servers can add something new to a web page each time.
-    return ('damaged', 'other content on each download') if $md5 ne md5($copy) && $path !~ /\.html?$/i;
+    # Servers can add something new to a web page each time, and scripts that they run can print it.
+    return ('damaged', 'other content on each download')
+        if $md5 ne md5($copy) && $path !~ /\.html?$/i && !runs($path, "$evidence/master/$path", $copy);
     return;
+}
+
+# Whether a web server ran a PHP file and sent what it printed instead of the file. What the file
+# is on the mirror is then unknown, but the mirror did not send changed code.
+sub runs {
+    my ($path, $ours, $copy) = @_;
+    return if $path !~ /\.(php\d?|phtml)$/i || $copy !~ m{/web/};
+    my ($a, $b) = map { slurp($_) } $ours, $copy;
+    return if $a !~ /<\?(php|=|\s)/i || $b =~ /<\?(php|=)/i;
+    return ('script', 'the web server runs it and sends what it prints');
 }
 
 # Whether a web page only differs in what servers such as Cloudflare change in all pages.
@@ -1188,6 +1208,15 @@ sub is_rewritten {
         : $page ne $theirs ? 'scripts that Cloudflare rewrites'
         : 'white space that the server changes'
         if $x eq $y;
+
+    # Some servers put their own header and footer around each page. Scripts there are no harmless change.
+    my $risky = sub {
+        my @found = $_[0] =~
+            /<(?:script|iframe|object|embed|form|base)\b|<meta[^>]*http-equiv|\son\w+\s*=|javascript:/gi;
+        return scalar @found;
+    };
+    return 'a header and footer that the server adds'
+        if length $x && index($y, $x) >= 0 && $risky->($theirs) <= $risky->($ours);
 
     # Bytes that are not UTF-8 can become replacement characters.
     s/(\xef\xbf\xbd|[\x80-\xff])+/?/g for $x, $y;
@@ -1207,6 +1236,8 @@ sub classify {
     return ('minor', $kind) if $kind;
     my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
     return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text;
+    return ('comment', changed_line($a, $b))
+        if $a =~ $text && is_critical($path) && only_comments($path, $a, $b);
     return (is_critical($path) ? 'bad' : 'docs', changed_line($a, $b)) if $a =~ $text;
     my ($bytes) = $path =~ /\.zip$/i && command(qw(unzip -Zt), $copy) =~ /(\d+) bytes uncompressed/;
     return is_critical($path) ? () : ('docs', 'other content') if !$bytes || $bytes > 1e9;    # no zip bombs
@@ -1291,10 +1322,27 @@ sub minor {
     return;
 }
 
+# Whether two TeX files only differ in comments, which TeX skips. A comment at the end of a line still
+# counts, as it also hides the line end, and so do docstrip's guards such as %<*package>. Files that
+# change what % means, or show it verbatim, are not judged.
+sub only_comments {
+    my ($path, @text) = @_;
+    return if $path !~ /\.(sty|cls|tex|ltx|dtx|ins|def|cfg|clo|fd|ldf|[bcld]bx|bst|mf|mp|mki[iv]|mkxl)$/i;
+    my $percent = qr/`\\?%|\b37\b|"25\b|'45\b|\^\^25/;
+    return if grep {
+        /\\catcode\s*$percent|\\(\@?makeother\s*\\%|dospecials|\@sanitize|verb|obeylines)|verbatim|lstlisting|minted/
+    } @text;
+    my ($x, $y) = map {
+        join "\n", grep { !/^[ \t]*%$/ } map { /^[ \t]*%</ ? $_ : s/^((?:[^\\%]|\\.)*)%.*/$1%/sr }
+            split /\n/, s/\r\n?/\n/gr
+    } @text;
+    return $x eq $y;
+}
+
 # Files that TeX reads or that run code, unlike documentation and pictures.
 sub is_critical {
     return $_[0] !~
-        m{\.(pdf|png|jpe?g|gif|svg|webp|ico|html?|css|md|txt|log)$|(^|/)(README|VERSION|CHANGES|NEWS)[^/]*$}i;
+        m{\.(pdf|png|jpe?g|gif|svg|webp|ico|html?|css|md|txt|log|diz|nfo)$|(^|/)(README|VERSION|CHANGES|NEWS)[^/]*$}i;
 }
 
 # Do not blame mirrors for files that changed on the master during the check.
@@ -1308,9 +1356,9 @@ sub forgive_recent {
     my @gone = map { $master{$_}[2] } grep { $rewritten{ dirname($_) } } @paths;
     for my $m (@mirrors) {
         my $saved = $is_unsaved{ $m->{name} } // $m;
-        next if $saved->{column} !~ /[bscmo]/;
-        substr($saved->{column}, $_, 1) =~ s/[bscmo]/$CELL{late}/ for @at;
-        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/       for @gone;
+        next if $saved->{column} !~ /[bscemor]/;
+        substr($saved->{column}, $_, 1) =~ s/[bscemor]/$CELL{late}/ for @at;
+        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/         for @gone;
         push @unsaved, $saved if !$is_unsaved{ $m->{name} };
     }
     return;
@@ -1392,7 +1440,7 @@ sub tidy_evidence {
                 return push @master, [$_, $path] if $dir eq "$evidence/master";
                 my ($name, $here) = ($name{$dir}, $master{ $path =~ s{^(web|rsync)/}{}r });
                 my $cell = $name && $here ? substr $column{$name}, $here->[2], 1 : '';
-                $cell =~ /[bscovd]/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
+                $cell =~ /[bscovder]/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
             }
         },
         $evidence

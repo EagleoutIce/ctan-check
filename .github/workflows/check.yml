@@ -45,7 +45,7 @@ jobs:
       # A broken workflow must fail here, before it deploys or checks mirrors.
       - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -ignore 'label "ubuntu-26.04" is unknown'
 
-  # Five machines check a fifth of the mirrors each, and merge then puts the results together.
+  # Eight machines check an eighth of the mirrors each, and merge then puts the results together.
   mirrors:
     if: always() && needs.test.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     needs: [test, running]
@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       CTAN_CACHE: ${{ github.workspace }}/cache
     steps:
@@ -76,11 +76,11 @@ jobs:
           DAYS: ${{ inputs.days || '0' }}
           FILES: ${{ inputs.files || '24000' }}
           GIGABYTES: ${{ inputs.gigabytes || '0' }}
-          CTAN_PART: ${{ matrix.part }}/5
+          CTAN_PART: ${{ matrix.part }}/8
         # Named mirrors are checked by the first part only. Stop in time to save the results.
         run: |
           [[ $MIRRORS == all ]] && MIRRORS=-a
-          [[ $MIRRORS != -a && $CTAN_PART != 1/5 ]] && exit 0
+          [[ $MIRRORS != -a && $CTAN_PART != 1/8 ]] && exit 0
           read -ra args <<<"$MIRRORS"
           set -o pipefail
           status=0
