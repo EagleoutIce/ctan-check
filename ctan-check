@@ -238,9 +238,11 @@ sub list {
 sub rsync_files {
     my ($url, $to, @files) = @_;
     write_file("$to.files", map { "$_\0" } @files);
-    return !system @RSYNC, qw(--no-motd -tL0 --ignore-missing-args), "--max-size=$limit",
-        "--files-from=$to.files",
+    system @RSYNC, qw(--no-motd -tL0 --ignore-missing-args), "--max-size=$limit", "--files-from=$to.files",
         "$url/", "$to/";
+
+    # Files not reached in time (124), or gone meanwhile, are no failure. The others are complete.
+    return grep { $? >> 8 == $_ } 0, 23, 24, 124;
 }
 
 # Let the server hash files in parts, as it is silent while reading. Returns success and path => MD5.
