@@ -12,6 +12,7 @@ td:first-child { white-space: nowrap; }
 .SKIPPED, .BLOCKED { color: #888; }
 summary { cursor: pointer; margin-bottom: 6px; }
 .OK { color: #070; }
+.same { color: #777; }
 .small { color: #666; font-size: 12px; }
 .running { background: #ffd; border: 1px solid #cc8; padding: 6px; }
 .reason { display: block; min-width: 16em; }

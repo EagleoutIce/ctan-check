@@ -20,23 +20,24 @@ make_path("$out/mirror", "$out/diff", "$out/history", $history);
 copy("$RealBin/$_", "$out/$_")          or die "$_: $!" for qw(style.css table.js);
 copy($mirrors,      "$out/mirrors.csv") or die "$mirrors: $!";
 
+# Each kind of finding in short, and in full as a tooltip.
 my %reason = (
-    bad     => 'other content than on the master, and not an older version',
-    size    => 'other size than on the master, and not an older version',
-    damaged => 'broken while the master\'s copy is fine, it broke on the way or on disk',
-    minor   => 'differs only in',
-    docs    => 'only documentation or pictures differ',
-    script => 'not the file but the output of a program: the server runs it, so its content there is unknown',
-    comment => 'only comments differ, which TeX skips',
-    known   => 'a difference that was looked at, see known.csv',
-    old     => 'an older version',
-    missing => 'missing on the mirror',
-    extra   => 'only on the mirror',
-    time    => 'same size, other time',
-    link    => 'a link instead of a file, or the other way round',
+    bad     => ['other content',    'other content than on the master, and not an older version'],
+    size    => ['other size',       'other size than on the master, and not an older version'],
+    damaged => ['broken',           'the master\'s copy is fine, this one broke on the way or on disk'],
+    minor   => ['only',             'a harmless difference'],
+    docs    => ['docs or pictures', 'only documentation or pictures differ'],
+    script  =>
+        ['PHP output', 'the server runs the file and sends what it prints, so its content there is unknown'],
+    comment => ['TeX comments',  'only comments differ, which TeX skips'],
+    known   => ['known',         'a difference that was looked at, see known.csv'],
+    old     => ['older version', 'an older version than on the master'],
+    missing => ['missing',       'missing on the mirror'],
+    extra   => ['extra',         'only on the mirror'],
+    time    => ['other time',    'same size, other time'],
+    link    => ['link',          'a link instead of a file, or the other way round'],
 );
-my $critical = 'TeX reads such files or they run code, and neither damage nor a harmless change explains the '
-    . 'difference, so this could be an attack';
+my $critical = 'TeX reads such files or they run code, so this could be an attack';
 my @order = (qw(MODIFIED DAMAGED DIFFERS MISSING OUTDATED INCOMPLETE OK BLOCKED DOWN SKIPPED), 'not checked');
 
 sub key { return $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr }
@@ -51,6 +52,35 @@ sub write_file {
     print {$fh} @text;
     close $fh or die "$file: $!";
     return;
+}
+
+# The path of a file, with the name of its package highlighted. A package is a directory with a zip
+# of it beside it. Other files have their own name highlighted.
+my %zipped;
+
+sub path {
+    my ($path) = @_;
+    my $root = $path =~ s/\.zip$//ir;
+    if ($root eq $path) {
+        my $dir = $path;
+        while ($dir =~ s{/[^/]*$}{}) {
+            if ($zipped{$dir}) { $root = $dir; last }
+        }
+    }
+    my ($before, $name) = $root =~ m{^(.*/)?([^/]*)$}s;
+    return
+          ($before ? '<span class="same">' . html($before) . '</span>' : '') . '<b>'
+        . html($name) . '</b>'
+        . html(substr $path, length $root);
+}
+
+# Size, time and MD5 of one version, with what the other version shares grayed out.
+sub version {
+    my ($text, $other) = @_;
+    my $part = qr/size=\S+|time=\S+ \S+|md5=\S+/;
+    my %same = map { $_ => 1 } $other =~ /$part/g;
+    return join ' ',
+        map { $same{$_} ? qq(<span class="same">@{[html($_)]}</span>) : html($_) } $text =~ /$part/g;
 }
 
 # A page with a text and tables. Each table is a title, the column titles, and
@@ -183,6 +213,7 @@ open my $in, '<', $results or die "$results: $!";
 my $head = $csv->getline($in);
 my %found;
 while (my $row = $csv->getline($in)) {
+    $zipped{$1} = 1 if $row->[0] =~ /^(.*)\.zip$/;
     next if $row->[4] !~ /^(SECURITY|check)$/;
     for my $i (6 .. $#$row) {
         my ($code, $detail) = split / /, $row->[$i], 2;
@@ -265,15 +296,18 @@ for my $m (@list) {
     my @rows = map {
         my ($problem, $path, $size, $time, $md5, $code, $detail) = @$_;
         my ($kind) = $detail =~ /^(.*), (?:size|time|md5)=/;
-        my $why = $reason{$code} . ($kind ? ($code eq 'minor' ? ' ' : ': ') . $kind : '');
-        $why .= $kind ? '. TeX reads such files or they run code' : ". $critical" if $problem eq 'SECURITY';
-        my $diff = diff($name, $path);
+        my ($why, $full) = @{ $reason{$code} };
+        $why  .= ($code eq 'minor' ? ' ' : ': ') . $kind if $kind && $code ne 'script';
+        $full .= ". $critical"                           if $problem eq 'SECURITY';
+        my $ours   = "size=$size time=$time" . ($md5 && " md5=$md5");
+        my $theirs = $detail =~ s/^.*, (?=(size|time|md5)=)//r;
+        my $diff   = diff($name, $path);
         [
             qq(<span class="$problem" data-key="@{[$problem eq 'SECURITY' ? 0 : 1]}">$problem</span>),
-            html($path),
-            qq(<span class="reason">) . html($why) . "</span>",
-            html("size=$size time=$time" . ($md5 && " md5=$md5")),
-            html($detail =~ s/^.*, (?=(size|time|md5)=)//r),
+            path($path),
+            qq(<span class="reason" title="@{[html($full)]}">) . html($why) . '</span>',
+            version($ours,   $theirs),
+            version($theirs, $ours),
             $diff && anchor("../$diff", 'diff')
         ];
     } sort { $a->[0] cmp $b->[0] || $a->[1] cmp $b->[1] } @{ $found{$name} // [] };
@@ -288,7 +322,7 @@ for my $m (@list) {
 copy, and it is not an older version. This could be an attack.</dd>
 <dt class="check">check</dt><dd>An older, missing, broken or extra file, or a difference that is harmless
 (only dates or line endings) or was looked at before.</dd>
-<dt>Master, Mirror</dt><dd>Size, time and MD5 of the file on each.</dd>
+<dt>Master, Mirror</dt><dd>Size, time and MD5 of the file on each, gray if they are the same.</dd>
 <dt>Diff</dt><dd>The mirror's copy against the master's copy at the time of the check.</dd>
 </dl>
 <p>Click a column title to sort.</p>
@@ -309,7 +343,7 @@ $next += 60 while strftime('%H:%M', gmtime $next) ne '03:17';
 # Problems of the setup say nothing about the files, so they are shown apart. Returns
 # them, and the rest of the warning and the notice.
 my $SETUP =
-    qr/^(wrong rsync path|rsync does not work|rsync is too slow|rsync works at|redirects to|answers with a web page|its server changes)/;
+    qr/^(wrong rsync path|rsync does not work|rsync is too slow|rsync works at|redirects to|answers with a web page|stops answering|its server changes)/;
 
 sub setup {
     my ($m) = @_;

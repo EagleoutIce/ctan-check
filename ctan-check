@@ -68,12 +68,21 @@ my %CELL = (
         . 'damaged d'
 );
 
-my %opt =
-    (b => 0, d => 5, g => 24, j => 12, n => 1000, o => "$RealBin/ctan-check.csv", s => 50_000_000, w => 20);
-fail('usage: ctan-check [-f] [-bdgjnosw value] -a | -u | mirror ..., see README.md')
-    if !getopts('afmuhb:d:g:j:n:o:s:w:', \%opt) || $opt{h} || ($opt{a} || $opt{u} ? @ARGV : !@ARGV);
-for (qw(b d g j n s w)) {
-    fail("not a positive number: -$_ $opt{$_}") if $opt{$_} !~ /^\d{1,12}$/ || !$opt{$_} && !/[bd]/;
+my %opt = (
+    b => 0,
+    d => 5,
+    g => 24,
+    j => 12,
+    n => 1000,
+    o => "$RealBin/ctan-check.csv",
+    r => 0,
+    s => 50_000_000,
+    w => 20
+);
+fail('usage: ctan-check [-f] [-bdgjnorsw value] -a | -u | mirror ..., see README.md')
+    if !getopts('afmuhb:d:g:j:n:o:r:s:w:', \%opt) || $opt{h} || ($opt{a} || $opt{u} ? @ARGV : !@ARGV);
+for (qw(b d g j n r s w)) {
+    fail("not a positive number: -$_ $opt{$_}") if $opt{$_} !~ /^\d{1,12}$/ || !$opt{$_} && !/[bdr]/;
 }
 
 # Larger answers cannot be one of the sampled files.
@@ -303,19 +312,28 @@ sub web_files {
 }
 
 # Download files in groups until the time is over. Stop when most of a group fails, as the
-# server then refuses us, and more requests only make it worse.
+# server then refuses us, and more requests only make it worse. Some servers do so after some
+# hundred requests: what they sent until then is a sample like any other, and the rest no failure.
 sub downloads {
     my ($m, $to, @files) = @_;
     my $end = time + $WEB_TIME;
 
     # Be slow where requests failed last time.
     $RATE = '1/s'
-        if ($mirror{ $m->{name} }{warning} // '') =~ /web requests failed|refuses this|no answer over/;
-    my %answer;
+        if join(' ', map { $_ // '' } @{ $mirror{ $m->{name} } }{qw(warning notice)}) =~
+        /web requests failed|refuses this|no answer over|stops answering/;
+    my (%answer, @asked);
     while (@files && ($WEB_TIME = $end - time) > 0) {
-        my %new = web_files($m->{web}, $to, splice @files, 0, 200);
+        my @group = splice @files, 0, 50;
+        my %new   = web_files($m->{web}, $to, @group);
         %answer = (%answer, %new);
-        last if 2 * (grep { !is_answer($_->[0]) } values %new) > keys %new;
+        push @asked, grep { $new{$_} } @group;
+        next if 2 * (grep { !is_answer($_->[0]) } values %new) <= keys %new;
+        my $answers = grep { is_answer($_->[0]) } values %answer;
+        last if $answers < 100;
+        delete $answer{ pop @asked } while !is_answer($answer{ $asked[-1] }[0]);
+        $m->{notice} = join '; ', grep { $_ } $m->{notice}, "stops answering after $answers requests";
+        last;
     }
     $WEB_TIME = 300;    # for asking again
     return %answer;
@@ -793,7 +811,7 @@ sub summary {
           $m->{is_partial}                         ? 'INCOMPLETE'
         : $modified                                ? 'MODIFIED'
         : $n{damaged}                              ? 'DAMAGED'
-        : $other || $n{script} || $n{comment}      ? 'DIFFERS'
+        : $other || $n{comment}                    ? 'DIFFERS'
         : "$web$rsync" !~ /ok/                     ? ($web eq 'blocked' ? 'BLOCKED' : 'DOWN')
         : $missing                                 ? 'MISSING'
         : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
@@ -826,17 +844,11 @@ sub summary {
         $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
         $n{damaged}                             ? files($n{damaged}, 'damaged')               : (),
         $other                                  ? "$other other documents or images differ"   : (),
-        $n{script}
-        ? "its web server runs $n{script} script"
-            . ($n{script} == 1 ? '' : 's')
-            . ' instead of sending '
-            . ($n{script} == 1 ? 'it' : 'them')
-        : (),
-        $n{comment}                   ? files($n{comment}) . ' with other comments' : (),
-        $missing                      ? files($missing) . ' missing'                : (),
-        $obsolete                     ? files($obsolete, 'obsolete') . ' missing'   : (),
-        $n{old}                       ? files($n{old}, 'old')                       : (),
-        $lag ne '' && $lag >= $opt{g} ? "$lag hours behind"                         : (),
+        $n{comment}                             ? files($n{comment}) . ' with other comments' : (),
+        $missing                                ? files($missing) . ' missing'                : (),
+        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'   : (),
+        $n{old}                                 ? files($n{old}, 'old')                       : (),
+        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                         : (),
         $changed
         ? "its server changes $changed web page"
             . ($changed == 1                       ? ''              : 's')
@@ -1489,18 +1501,20 @@ exit 0           if !$opt{a} && !@ARGV;
 open my $lock, '<', $0 or fail("cannot read $0: $!");
 flock $lock, LOCK_EX | LOCK_NB or fail('another ctan-check is running');
 
-# Skip mirrors with a recent result. A server message about bans is no ban: it can list others.
-my @mirrors = select_mirrors();
-my $since   = utc(time - 86400 * $opt{d});
-my ($head)  = open_csv($opt{o}, @FILE);
-my %known   = map { $_ => 1 } @{ $head // [] };
-my @todo    = grep {
+# Skip mirrors with a recent result, with -r only those that were OK. A server message about bans
+# is no ban: it can list others.
+my @mirrors  = select_mirrors();
+my $since    = utc(time - 86400 * $opt{d});
+my $ok_since = utc(time - 3600 * $opt{r});
+my ($head)   = open_csv($opt{o}, @FILE);
+my %known    = map { $_ => 1 } @{ $head // [] };
+my @todo     = grep {
     my $last = $mirror{ $_->{name} };
     $opt{f}
-        || !$opt{d}
         || !$known{ $_->{name} }
+        || !($opt{r} && $last->{status} eq 'OK' && ($last->{checked} // '') ge $ok_since) && (!$opt{d}
         || ($last->{checked} // '') lt $since
-        || $last->{status} =~ /^(DOWN|BLOCKED|INCOMPLETE)$/
+        || $last->{status} =~ /^(DOWN|BLOCKED|INCOMPLETE)$/)
 } @mirrors;
 check_mirrors(@todo) if @todo;
 

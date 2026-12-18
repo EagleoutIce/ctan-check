@@ -17,6 +17,9 @@ on:
       days:
         description: Reuse results younger than this many days
         default: "0"
+      hours:
+        description: With all mirrors, skip those that were OK in the last hours, 0 checks all
+        default: "30"
       files:
         description: Files to download from each mirror without hashing on the server
         default: "24000"
@@ -74,6 +77,7 @@ jobs:
         env:
           MIRRORS: ${{ inputs.mirrors || 'all' }}
           DAYS: ${{ inputs.days || '0' }}
+          HOURS: ${{ inputs.hours || '30' }}
           FILES: ${{ inputs.files || '24000' }}
           GIGABYTES: ${{ inputs.gigabytes || '0' }}
           CTAN_PART: ${{ matrix.part }}/8
@@ -82,6 +86,7 @@ jobs:
           [[ $MIRRORS == all ]] && MIRRORS=-a
           [[ $MIRRORS != -a && $CTAN_PART != 1/8 ]] && exit 0
           read -ra args <<<"$MIRRORS"
+          [[ $MIRRORS == -a ]] && args=(-r "$HOURS" -a)
           set -o pipefail
           status=0
           timeout -s INT 300m ./ctan-check -j 24 -d "$DAYS" -n "$FILES" -b "$GIGABYTES" "${args[@]}" 2>&1 |

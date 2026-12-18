@@ -19,6 +19,7 @@ Needs Perl, curl 7.84+, rsync, gpgv, unzip and the modules in `cpanfile`
 | `-u` | only update `mirrors.csv` |
 | `-o file` | CSV file to write, default `ctan-check.csv` next to the script |
 | `-d days` | reuse results younger than this, default 5, 0 checks again |
+| `-r hours` | reuse results younger than this of mirrors that were OK, also with `-d 0`, default 0 for none |
 | `-f` | hash all files again |
 | `-b GB` | hash at most this much per mirror and go on next run, default 0 for all |
 | `-n files` | files to download from mirrors that do not hash, small ones first, at most 1 GB, default 1000 |
@@ -61,15 +62,17 @@ was stopped.
   `%` at the end of a line and docstrip guards such as `%<*package>` still
   count, and files that change `\catcode` or show text verbatim are not judged.
 - A web server that runs a PHP file sends its output, not the file: that is
-  not counted as modified or damaged, even if the output changes each time.
-- Each server gets one connection at a time and one web request per second.
+  not counted as a difference, even if the output changes each time.
+- Each server gets one connection at a time and at most ten web requests per
+  second, or one if requests failed in the last run.
+- Some servers stop answering after some hundred requests. The check then stops
+  too, and counts what it got until then.
 
 ## Output
 
 Status of a mirror, the worst finding first: MODIFIED (files that TeX reads or
 that run code differ), DAMAGED (broken archives), DIFFERS (documentation or
-pictures differ, only TeX comments differ, or the web server runs PHP files
-instead of sending them), MISSING (files missing, outside `obsolete/`), OUTDATED (behind,
+pictures differ, or only TeX comments differ), MISSING (files missing, outside `obsolete/`), OUTDATED (behind,
 or old versions), INCOMPLETE (stopped, or many requests failed), OK, BLOCKED (answers with a web page such as a
 bot check instead of files), DOWN.
 
@@ -97,5 +100,5 @@ Results are reused for 5 days (`-d`) and saved while running.
 The latest results of the daily check are at
 <https://eagleoutice.github.io/ctan-check/>, with a page per mirror that explains each finding and
 links a diff. Eight machines check an eighth of the mirrors each (`CTAN_PART`), and `ctan-check -m`
-puts their results together. `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
+puts their results together. Mirrors that were OK in the last 30 hours are skipped (`-r`). `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
 the findings to `history/`.

@@ -46,6 +46,8 @@ path,size,modified,md5,problem,differs,$bad,$ok
 c/a.sty,10,2026/01/01 00:00:00,abc,SECURITY,1,bad size=10 time=2026/01/02 00:00:00 md5=def,hash
 c/b.zip,99,2026/01/01 00:00:00,abc,check,1,"damaged fails its own check, size=99",hash
 c/c.sty,10,2026/01/01 00:00:00,abc,,0,hash,hash
+c/pkg/doc/x.tex,10,2026/01/01 00:00:00,abc,check,1,missing,hash
+c/pkg.zip,10,2026/01/01 00:00:00,abc,,0,hash,hash
 END
 spew('mirrors.csv', <<"END");
 web,rsync,official,protocols,checked,status,warning,verified,web_check,rsync_check,server_hash,hours_behind,listed,hashed,differences,notice
@@ -64,8 +66,12 @@ like slurp('site/index.html'), qr/<summary>Status descriptions<\/summary>/, 'sta
 like slurp('site/index.html'), qr/data-only="Official".*<\/table>\n<p><button data-download="mirrors\.csv"/s,
     'filter and download';
 my $page = slurp('site/mirror/bad.example_ctan.html');
-like $page, qr/SECURITY.*c\/a\.sty.*could be an attack/s,                        'reason of a modified file';
-like $page, qr/check.*c\/b\.zip.*broken while the master.*fails its own check/s, 'reason of a damaged file';
+like $page, qr/SECURITY.*<b>a\.sty<\/b>.*could be an attack.*>other content</s, 'reason of a modified file';
+like $page, qr/check.*<span class="same">c\/<\/span><b>b<\/b>\.zip.*>broken: fails its own check</s,
+    'reason of a damaged file';
+like $page, qr/<b>pkg<\/b>\/doc\/x\.tex/, 'package of a file';
+like $page, qr/<span class="same">size=10<\/span> time=2026\/01\/01 00:00:00 md5=abc</,
+    'what is the same is gray';
 like slurp('site/diff/bad.example_ctan_c_a.sty.txt'), qr/^-\\def\\a\{1\}\n\+\\def\\a\{2\}$/m, 'diff of text';
 like slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/differ in 1 regions.*bad CRC/s, 'diff of a zip file';
 like slurp('site/summary.md'),              qr/Possible attacks.*bad\.example/s, 'summary';

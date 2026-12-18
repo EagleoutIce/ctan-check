@@ -143,6 +143,16 @@ sub background_child {
                     next;
                 }
 
+                # Refuse all after 150 requests.
+                if ($path =~ m{^/limited/}) {
+                    open my $log, '+>>', "$tmp/limited" or die $!;
+                    print {$log} "$path\n";
+                    $log->flush;
+                    seek $log, 0, 0;
+                    my $count = () = <$log>;
+                    if ($count > 150) { $client->send_error(403); next }
+                }
+
                 # A web server that runs PHP files, which print something new each time.
                 if ($path =~ m{^/php/.*\.php$}) {
                     $client->send_response(
@@ -350,6 +360,26 @@ is_deeply [check('refuse', map { "$refuse/$_" } qw(good hidden))],
 is_deeply [map { $_->{server_hash} } grep { $_->{rsync} =~ /refuse/ } @{ read_csv('refuse.mirrors') }],
     [qw(refused refused)],
     'refusal is noted';
+
+# With -r, mirrors that were OK are not checked again, others are.
+{
+    is_deeply [check('reuse', qw(-d 0), "$rsync/good", "$rsync/hidden")],
+        [1, { good => 'OK', hidden => 'MODIFIED 1 bad' }], 'one mirror is OK, one is not';
+    my $times = sub {
+        return {
+            map  { $_->{rsync} =~ s{.*/}{}r => $_->{checked} }
+            grep { $_->{rsync} =~ /(good|hidden)$/ } @{ read_csv('reuse.mirrors') }
+        };
+    };
+    my $first = $times->();
+    sleep 1.1;
+    check('reuse', qw(-d 0 -r 30), "$rsync/good", "$rsync/hidden");
+    my $second = $times->();
+    is $second->{good},     $first->{good},   'a mirror that was OK is not checked again';
+    isnt $second->{hidden}, $first->{hidden}, 'others are checked again';
+    check('reuse', qw(-d 0), "$rsync/good");
+    isnt $times->()->{good}, $first->{good}, 'without -r all are checked again';
+}
 
 # All mirrors, also those that CTAN does not list. There is no host one.example.
 write_list('all.mirrors', "$web/good,$rsync/good,no,http+rsync");
@@ -562,12 +592,12 @@ spew('php/c/main.php', qq(<?php\necho "cat says meow";\n?>\n), 30 * $day);
 settle('php/c');
 {
     local $ENV{CTAN_MASTER} = "$rsync/php";
-    is_deeply [check('php', "$web/php")], [0, { php => 'DIFFERS 1 script' }], 'run scripts are no attack';
+    is_deeply [check('php', "$web/php")], [0, { php => 'OK 1 script' }], 'run scripts are no attack';
     my ($php) = grep { $_->{path} eq 'c/main.php' } @{ read_csv('php') };
     is $php->{problem}, 'check', 'no security finding';
     like $php->{"$web/php"}, qr/^script the web server runs it/, 'running scripts is named';
     my ($row) = grep { $_->{web} =~ /php$/ } @{ read_csv('php.mirrors') };
-    is $row->{warning}, 'its web server runs 1 script instead of sending it', 'warning';
+    is $row->{warning}, '', 'running scripts is no warning';
 }
 
 # Changes only in comments, which TeX skips, are no attack. A comment that hides a line end, and
@@ -629,6 +659,20 @@ settle('refusing/many');
     open my $log, '<', "$tmp/refused" or die $!;
     my %asked = map { $_ => 1 } <$log>;
     cmp_ok scalar(keys %asked), '<=', 200, 'stop when requests are refused';
+}
+
+# Mirrors that stop answering after some hundred requests were checked as far as they answered.
+system 'cp', '-a', "$www/refusing", "$www/limited";
+{
+    local $ENV{CTAN_MASTER} = "$rsync/limited";
+    local $ENV{CTAN_RATE}   = '1000/s';
+    is_deeply [check('limited', qw(-n 450), "$web/limited")], [0, { limited => 'OK' }],
+        'limits are no failure';
+    my ($row) = grep { $_->{web} =~ /limited$/ } @{ read_csv('limited.mirrors') };
+    like $row->{notice}, qr/stops answering after 1\d\d requests/, 'limits are named';
+    open my $log, '<', "$tmp/limited" or die $!;
+    my $asked = () = <$log>;
+    cmp_ok $asked, '<=', 260, 'stop at the limit';
 }
 
 # A package update can bring files with old times: a mirror without them is late,
