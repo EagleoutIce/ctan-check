@@ -32,7 +32,7 @@ A mirror is a URL from `mirrors.csv`, or `web-url[,rsync-url]`; new ones are
 added there. Environment: `CTAN_MASTER` (rsync URL), `CTAN_MIRRORS`,
 `CTAN_KNOWN`, `CTAN_CACHE` (TeX Live key), `CTAN_SAVE` (seconds between saves,
 600), `CTAN_RATE` (requests per second to a mirror, one after another on one connection, `10/s`), `CTAN_AGAIN` (seconds before
-asking again for missing files, 60), `CTAN_PART` (`i/n`: with `-a`, check only part i of n,
+asking again for missing files, 60), `CTAN_TIME` (for the downloads from a mirror, `45m`), `CTAN_PART` (`i/n`: with `-a`, check only part i of n,
 for several machines; mirrors on one server stay in one part).
 
 Exit status: 0 without modified files, 1 with some, 2 if the check failed or

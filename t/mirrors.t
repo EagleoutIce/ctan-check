@@ -134,6 +134,18 @@ sub background_child {
                     $client->send_response(HTTP::Response->new(200, 'OK', [], "content of tw$$\n"));
                     next;
                 }
+
+                # Like Cloudflare, with something new in each web page.
+                if ($path =~ m{^/(cloudflare|rewriting)/.*\.html$}) {
+                    my $add =
+                        $1 eq 'cloudflare'
+                        ? "<script>window.__CF\$cv\$params={r:'$$'};u='/cdn-cgi/challenge-platform/main.js';</script>"
+                        : "<p>$$</p>";
+                    open my $fh, '<', "$www$path" or die $!;
+                    my $page = join('', <$fh>) =~ s{(?=</body>)}{$add}r;
+                    $client->send_response(HTTP::Response->new(200, 'OK', [], $page));
+                    next;
+                }
                 if ($path =~ s{^/moved/}{}) {
                     $client->send_redirect('http://localhost:' . $http->sockport . "/good/$path");
                     next;
@@ -484,6 +496,32 @@ like(
     qr/^damaged other content on each download/,
     'kind of damage'
 );
+
+# Servers such as Cloudflare add a script for bot detection to web pages, with a new ID each time.
+system 'cp', '-a', "$www/master", "$www/pages";
+spew('pages/c/doc.html', "<html><body>\ntext\n</body></html>\n", 20 * $day);
+settle('pages/c');
+system 'cp', '-a', "$www/pages", "$www/$_" for qw(cloudflare rewriting);
+{
+    local $ENV{CTAN_MASTER} = "$rsync/pages";
+    is_deeply [check('pages', map { "$web/$_" } qw(cloudflare rewriting))],
+        [0, { cloudflare => 'OK 1 minor', rewriting => 'DIFFERS 1 docs' }],
+        'changed web pages are not damaged';
+    my ($page) = grep { $_->{path} eq 'c/doc.html' } @{ read_csv('pages') };
+    my ($row)  = grep { $_->{web} =~ /cloudflare$/ } @{ read_csv('pages.mirrors') };
+    is $row->{warning}, 'Cloudflare adds scripts to 1 web page', 'bot detection is mentioned';
+    like $page->{"$web/cloudflare"}, qr/^minor a script for bot detection/, 'bot detection is named';
+}
+
+# Files that were not reached in the time for downloads are not failures.
+{
+    local $ENV{CTAN_RATE} = '1/s';
+    local $ENV{CTAN_TIME} = '3s';
+    check('slow', "$web/good");
+    my ($slow) = grep { $_->{web} =~ /good$/ } @{ read_csv('slow.mirrors') };
+    is $slow->{status}, 'OK', 'files not reached are no failures';
+    cmp_ok $slow->{hashed}, '<', 6, 'the time for downloads is limited';
+}
 
 # A package update can bring files with old times: a mirror without them is late,
 # not missing or outdated. A package is a directory with a zip of it beside it.

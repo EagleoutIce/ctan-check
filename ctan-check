@@ -20,11 +20,12 @@ use Text::CSV;
 use Time::HiRes qw(sleep);
 use Time::Local qw(timegm);
 
-my $MASTER  = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
-my $MIRRORS = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
-my $KNOWN   = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
-my $CACHE   = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
-my $RATE    = $ENV{CTAN_RATE}    // '10/s';    # one request after another, on one connection
+my $MASTER   = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
+my $MIRRORS  = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
+my $KNOWN    = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
+my $CACHE    = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
+my $RATE     = $ENV{CTAN_RATE}    // '10/s';    # one request after another, on one connection
+my $WEB_TIME = $ENV{CTAN_TIME}    // '45m';     # for the downloads from a mirror
 my $BYTES   = 1e9;                                                            # to download per mirror and run
 my $KEY_URL = 'https://tug.org/texlive/files/texlive.asc';
 my $KEY     = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
@@ -289,7 +290,8 @@ sub web_files {
             qq(url = "$url/$path"\noutput = "$to/$_"\n)
         } @files
     );
-    open my $fh, '-|', qw(timeout --foreground 45m curl -qsLR --create-dirs --connect-timeout 15 --max-time 90
+    open my $fh, '-|', 'timeout', '--foreground', $WEB_TIME,
+        qw(curl -qsLR --create-dirs --connect-timeout 15 --max-time 90
         --retry 2 --retry-max-time 60 --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
         '--rate', $RATE, '--max-filesize', $limit, '-K', "$to.curl",
         '-w', '%{http_code}.%{exitcode} %{url_effective} %{filename_effective}\n'
@@ -453,8 +455,8 @@ sub unverified {
             my $there = $m->{delta}{$path} // next;
             push @first, $path if $there->[0] eq $master{$path}[0];
         }
-        elsif ($cell =~ /^[\Q$CELL{bad}$CELL{missing}\E]$/) { push @first, $path }
-        else                                                { push @rest,  $path }
+        elsif ($cell =~ /[bcdmo]/) { push @first, $path }
+        else                       { push @rest,  $path }
     }
 
     # Small files first: they are most files, and those that TeX reads.
@@ -596,7 +598,10 @@ sub check_content {
         notice  => $m->{notice} // '',
         copied  => $copied,
         files   => undef,
-        delta   => undef
+        delta   => undef,
+
+        # Without those that were not reached in time.
+        web_files => $m->{web_files},
     };
 }
 
@@ -710,7 +715,7 @@ sub judge {
 
     # A finding that could not be checked again, as the download failed, is no finding any more.
     substr($column, $master{$_}[2], 1) = $CELL{''}
-        for grep { $master{$_} && !exists $code{$_} && substr($column, $master{$_}[2], 1) =~ /[bc]/ }
+        for grep { $master{$_} && !exists $code{$_} && substr($column, $master{$_}[2], 1) =~ /[bcd]/ }
         @{ $m->{web_files} // [] };
     return \%code, column => $column, extra => \%extra, lag => $lag;
 }
@@ -734,7 +739,8 @@ sub summary {
     my $lag = $m->{lag} // '';
 
     # Some failed downloads are normal. A broken rsync does not matter if HTTP(S) works.
-    my $few      = $web eq 'ok' && $m->{answers} < 0.9 * (@{ $m->{web_files} } + 1);
+    my $asked    = @{ $m->{web_files} // [] } + 1;
+    my $few      = $web eq 'ok' && $m->{answers} < 0.9 * $asked && $asked - $m->{answers};
     my $failed   = $m->{is_partial} || !$m->{copied} || $few;
     my $modified = 0;
     while ($m->{column} =~ /[bs]/g) { $modified++ if is_critical($paths[$-[0]]) }
@@ -758,21 +764,26 @@ sub summary {
         $m->{is_partial}  ? 'stopped before hashing'                                       : (),
         $web eq 'failed'  ? 'no answer over HTTP(S)'                                       : (),
         $web eq 'blocked' ? 'it answers this checker with a web page, such as a bot check' : (),
-        $m->{is_partial} || $m->{copied} ? ()                         : 'not all files could be hashed',
-        $few                             ? 'many web requests failed' : (),
+        $m->{is_partial} || $m->{copied} ? () : 'not all files could be hashed',
+        $few                             ? "$few of $asked web requests failed" : (),
     );
+    my %kind    = (%{ $detail{ $m->{name} } // {} }, %{ $m->{details} // {} });
+    my $changed = grep {
+        $kind{$_} =~ /Cloudflare/ && $master{$_} && substr($m->{column}, $master{$_}[2], 1) eq $CELL{minor}
+    } keys %kind;
     my $warning = join '; ',
         (
-        $modified                               ? "SECURITY: " . files($modified, 'modified') : (),
-        @failed                                 ? 'not fully checked: ' . join(', ', @failed) : (),
-        $rsync eq 'failed'                      ? 'rsync does not work'                       : (),
-        $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
-        $n{damaged}                             ? files($n{damaged}, 'damaged')               : (),
-        $other                                  ? "$other other documents or images differ"   : (),
-        $missing                                ? files($missing) . ' missing'                : (),
-        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'   : (),
-        $n{old}                                 ? files($n{old}, 'old')                       : (),
-        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                         : (),
+        $modified                               ? "SECURITY: " . files($modified, 'modified')  : (),
+        @failed                                 ? 'not fully checked: ' . join(', ', @failed)  : (),
+        $rsync eq 'failed'                      ? 'rsync does not work'                        : (),
+        $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                   : (),
+        $n{damaged}                             ? files($n{damaged}, 'damaged')                : (),
+        $other                                  ? "$other other documents or images differ"    : (),
+        $missing                                ? files($missing) . ' missing'                 : (),
+        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'    : (),
+        $n{old}                                 ? files($n{old}, 'old')                        : (),
+        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                          : (),
+        $changed ? "Cloudflare adds scripts to $changed web page" . ($changed == 1 ? '' : 's') : (),
         );
     my $files = grep { $_->[0] =~ /^\d/ } values %master;
     return {
@@ -1106,9 +1117,24 @@ sub again {
     my %answer = web_files($m->{web}, $to, $path);
     return if ($answer{$path}[0] // '') ne '200.0' || !-f "$to/$path";
     my $md5 = md5("$to/$path");
-    return ('hash',    '')                               if $md5 eq $master{$path}[3];
-    return ('damaged', 'other content on each download') if $md5 ne md5($copy);
+    return ('hash', '') if $md5 eq $master{$path}[3];
+
+    # Servers can add something new to a web page each time.
+    return ('damaged', 'other content on each download') if $md5 ne md5($copy) && $path !~ /\.html?$/i;
     return;
+}
+
+# Whether a web page only differs in what Cloudflare adds to all pages that it serves.
+sub is_rewritten {
+    my ($ours, $theirs) = @_;
+    my $page = $theirs;
+    my $bot  = $page =~
+        s{<script[^>]*>[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/[^<]*</script>}{}g;
+    $page =~ s{<script[^>]* src="/cdn-cgi/scripts/[^"<>]*"[^>]*></script>}{}g;
+    $page =~ s{(<script[^>]*?) type="[0-9a-f]{24}-text/javascript"}{$1}g;
+    my ($x, $y) = map { s/\s+//gr } $ours, $page;
+    return if $page eq $theirs || $x ne $y;
+    return $bot ? 'a script for bot detection that Cloudflare adds' : 'scripts that Cloudflare rewrites';
 }
 
 # What a changed copy is: damaged, minor, docs if only documentation changed, or bad with the
@@ -1120,7 +1146,7 @@ sub classify {
     return ('damaged', sprintf 'cut off after %d bytes', length $b)
         if length $b < length $a && $b eq substr $a, 0, length $b;
     return ('damaged', 'fails its own check') if !intact($copy) && intact($ours);
-    my $kind = minor($ours, $copy);
+    my $kind = $path =~ /\.html?$/i && is_rewritten($a, $b) || minor($ours, $copy);
     return ('minor', $kind) if $kind;
     my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
     return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text;
@@ -1338,7 +1364,6 @@ sub save {
                 keys %$details
         };
     }
-    tidy_evidence() if -d $evidence;
     note("saving $opt{o}");
     write_results();
     write_mirrors();
@@ -1373,6 +1398,9 @@ my @todo    = grep {
         || $last->{status} =~ /^(DOWN|BLOCKED|INCOMPLETE)$/
 } @mirrors;
 check_mirrors(@todo) if @todo;
+
+# Not while checking, as workers keep copies before their mirror is judged.
+tidy_evidence() if -d $evidence;
 
 # Report the selected mirrors.
 my %count;
