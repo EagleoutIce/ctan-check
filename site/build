@@ -307,7 +307,7 @@ $next += 60 while strftime('%H:%M', gmtime $next) ne '03:17';
 # Problems of the setup say nothing about the files, so they are shown apart. Returns
 # them, and the rest of the warning and the notice.
 my $SETUP =
-    qr/^(wrong rsync path|rsync does not work|rsync is too slow|rsync works at|redirects to|answers with a web page|Cloudflare adds)/;
+    qr/^(wrong rsync path|rsync does not work|rsync is too slow|rsync works at|redirects to|answers with a web page|its server changes)/;
 
 sub setup {
     my ($m) = @_;

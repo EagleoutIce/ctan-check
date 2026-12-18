@@ -135,6 +135,14 @@ sub background_child {
                     next;
                 }
 
+                # Refuse all but the first file.
+                if ($path =~ m{^/(refusing)/(?!timestamp)}) {
+                    open my $log, '>>', "$tmp/refused" or die $!;
+                    print {$log} "$path\n";
+                    $client->send_error(429);
+                    next;
+                }
+
                 # Like Cloudflare, with something new in each web page.
                 if ($path =~ m{^/(cloudflare|rewriting)/.*\.html$}) {
                     my $add =
@@ -389,7 +397,8 @@ is_deeply [@{ $status{down} }{qw(web_check rsync_check)}], [qw(failed failed)],
 is $rows->[0]{problem}, 'SECURITY', 'modified files come first';
 my $first = read_csv('both.mirrors')->[0];
 like $first->{warning}, qr/^SECURITY: 1 modified file\b/, 'modified mirrors come first';
-like $status{down}{warning}, qr/^not fully checked: no answer over HTTP\(S\); rsync does not work$/,
+like $status{down}{warning},
+    qr/^not fully checked: no answer over HTTP\(S\) \(curl error 7\); rsync does not work$/,
     'failures give a warning';
 is_deeply [@{ $status{good} }{qw(warning verified)}], ['', '100.00%'], 'no warning for a good mirror';
 
@@ -509,18 +518,34 @@ system 'cp', '-a', "$www/pages", "$www/$_" for qw(cloudflare rewriting);
         'changed web pages are not damaged';
     my ($page) = grep { $_->{path} eq 'c/doc.html' } @{ read_csv('pages') };
     my ($row)  = grep { $_->{web} =~ /cloudflare$/ } @{ read_csv('pages.mirrors') };
-    is $row->{warning}, 'Cloudflare adds scripts to 1 web page', 'bot detection is mentioned';
+    is $row->{warning}, 'its server changes 1 web page (Cloudflare)', 'bot detection is mentioned';
     like $page->{"$web/cloudflare"}, qr/^minor a script for bot detection/, 'bot detection is named';
 }
 
 # Files that were not reached in the time for downloads are not failures.
 {
     local $ENV{CTAN_RATE} = '1/s';
-    local $ENV{CTAN_TIME} = '3s';
+    local $ENV{CTAN_TIME} = 3;
     check('slow', "$web/good");
     my ($slow) = grep { $_->{web} =~ /good$/ } @{ read_csv('slow.mirrors') };
     is $slow->{status}, 'OK', 'files not reached are no failures';
     cmp_ok $slow->{hashed}, '<', 6, 'the time for downloads is limited';
+}
+
+# Mirrors that refuse requests are blocked, and not asked for all files.
+system 'cp', '-a', "$www/master", "$www/refusing";
+spew("refusing/many/$_.sty", "file $_\n", 20 * $day) for 1 .. 450;
+settle('refusing/many');
+{
+    local $ENV{CTAN_MASTER} = "$rsync/refusing";
+    local $ENV{CTAN_RATE}   = '1000/s';
+    open my $fh, '-|', $^X, "$root/ctan-check", qw(-n 450 -o), "$tmp/refusing.csv", "$web/refusing" or die $!;
+    my ($line) = <$fh>;
+    close $fh;
+    like $line, qr/^BLOCKED\t/, 'refused requests are no damage';
+    open my $log, '<', "$tmp/refused" or die $!;
+    my %asked = map { $_ => 1 } <$log>;
+    cmp_ok scalar(keys %asked), '<=', 200, 'stop when requests are refused';
 }
 
 # A package update can bring files with old times: a mirror without them is late,

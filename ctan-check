@@ -25,7 +25,7 @@ my $MIRRORS  = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
 my $KNOWN    = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
 my $CACHE    = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
 my $RATE     = $ENV{CTAN_RATE}    // '10/s';    # one request after another, on one connection
-my $WEB_TIME = $ENV{CTAN_TIME}    // '45m';     # for the downloads from a mirror
+my $WEB_TIME = $ENV{CTAN_TIME}    // 2700;      # seconds for the downloads from a mirror
 my $BYTES   = 1e9;                                                            # to download per mirror and run
 my $KEY_URL = 'https://tug.org/texlive/files/texlive.asc';
 my $KEY     = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
@@ -292,12 +292,34 @@ sub web_files {
     );
     open my $fh, '-|', 'timeout', '--foreground', $WEB_TIME,
         qw(curl -qsLR --create-dirs --connect-timeout 15 --max-time 90
-        --retry 2 --retry-max-time 60 --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
+        --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
         '--rate', $RATE, '--max-filesize', $limit, '-K', "$to.curl",
         '-w', '%{http_code}.%{exitcode} %{url_effective} %{filename_effective}\n'
         or return;
     return map { m{^(\S+) (\S+) \Q$to\E/(.*)} ? ($3, [$1, $2]) : () } <$fh>;
 }
+
+# Download files in groups until the time is over. Stop when most of a group fails, as the
+# server then refuses us, and more requests only make it worse.
+sub downloads {
+    my ($m, $to, @files) = @_;
+    my $end = time + $WEB_TIME;
+
+    # Be slow where requests failed last time.
+    $RATE = '1/s'
+        if ($mirror{ $m->{name} }{warning} // '') =~ /web requests failed|refuses this|no answer over/;
+    my %answer;
+    while (@files && ($WEB_TIME = $end - time) > 0) {
+        my %new = web_files($m->{web}, $to, splice @files, 0, 200);
+        %answer = (%answer, %new);
+        last if 2 * (grep { !is_answer($_->[0]) } values %new) > keys %new;
+    }
+    $WEB_TIME = 300;    # for asking again
+    return %answer;
+}
+
+# Whether a server answered, if only that the file is missing.
+sub is_answer { return $_[0] =~ /^(200\.(0|63)|(404|410)\..*)$/ }
 
 # Check the TeX Live digest, so that a broken master is noticed.
 sub signed {
@@ -521,7 +543,11 @@ sub check_content {
 
         # A server that does not answer at first would make every download wait for a timeout.
         my %answer = web_files($m->{web}, $web, 'timestamp');
-        %answer = (%answer, web_files($m->{web}, $web, @{ $m->{web_files} }))
+        if (!is_answer($answer{timestamp}[0] // '')) {
+            sleep $AGAIN;
+            %answer = web_files($m->{web}, $web, 'timestamp');
+        }
+        %answer = (%answer, downloads($m, $web, @{ $m->{web_files} }))
             if ($answer{timestamp}[0] // '') =~ /^200\./;
         my %code = map { $_ => $answer{$_}[0] } keys %answer;
 
@@ -543,7 +569,13 @@ sub check_content {
             $found{$path} = 'bad'     if $code{$path} eq '200.63';         # larger than any chosen file
             $found{$path} = 'missing' if $code{$path} =~ /^(404|410)\./;
         }
-        $answers = grep { /^(200\.0|200\.63|404\..*|410\..*)$/ } values %code;
+        $answers = grep { is_answer($_) } values %code;
+
+        # The most frequent failure.
+        my %times;
+        $times{ /^(000|200)\.(\d+)/ ? "curl error $2" : /^(\d+)/ ? "HTTP $1" : $_ }++
+            for grep { !is_answer($_) } values %code;
+        ($m->{failure}) = sort { $times{$b} <=> $times{$a} || $a cmp $b } keys %times;
 
         # A mirror can be in the middle of a sync, or answer wrongly once: ask again later.
         my @gone = grep { ($found{$_} // '') eq 'missing' } keys %code;
@@ -602,6 +634,7 @@ sub check_content {
 
         # Without those that were not reached in time.
         web_files => $m->{web_files},
+        failure   => $m->{failure} // '',
     };
 }
 
@@ -736,7 +769,10 @@ sub summary {
     $rsync = 'slow'    if $rsync eq 'failed' && ($m->{notice} // '') =~ /^rsync is too slow/;
     $web   = ''        if $m->{is_partial};
     $web   = 'blocked' if $web eq 'failed' && ($m->{notice} // '') =~ /answers with a web page/;
-    my $lag = $m->{lag} // '';
+    my $lag     = $m->{lag} // '';
+    my $failure = $m->{failure} ? " ($m->{failure})" : '';
+    my $refuses = $failure =~ /HTTP (401|403|429|503)/ && ($m->{answers} // 0) <= 1;
+    $web = 'blocked' if $refuses && $web;
 
     # Some failed downloads are normal. A broken rsync does not matter if HTTP(S) works.
     my $asked    = @{ $m->{web_files} // [] } + 1;
@@ -761,29 +797,41 @@ sub summary {
         : $failed                                  ? 'INCOMPLETE'
         :                                            'OK';
     my @failed = (
-        $m->{is_partial}  ? 'stopped before hashing'                                       : (),
-        $web eq 'failed'  ? 'no answer over HTTP(S)'                                       : (),
-        $web eq 'blocked' ? 'it answers this checker with a web page, such as a bot check' : (),
+        $m->{is_partial} ? 'stopped before hashing'         : (),
+        $web eq 'failed' ? "no answer over HTTP(S)$failure" : (),
+        $web eq 'blocked'
+        ? (
+            $refuses
+            ? "it refuses this checker$failure"
+            : 'it answers this checker with a web page, such as a bot check'
+            )
+        : (),
         $m->{is_partial} || $m->{copied} ? () : 'not all files could be hashed',
-        $few                             ? "$few of $asked web requests failed" : (),
+        $few                             ? "$few of $asked web requests failed$failure" : (),
     );
     my %kind    = (%{ $detail{ $m->{name} } // {} }, %{ $m->{details} // {} });
     my $changed = grep {
-        $kind{$_} =~ /Cloudflare/ && $master{$_} && substr($m->{column}, $master{$_}[2], 1) eq $CELL{minor}
+               $kind{$_} =~ /that (Cloudflare|the server) /
+            && $master{$_}
+            && substr($m->{column}, $master{$_}[2], 1) eq $CELL{minor}
     } keys %kind;
     my $warning = join '; ',
         (
-        $modified                               ? "SECURITY: " . files($modified, 'modified')  : (),
-        @failed                                 ? 'not fully checked: ' . join(', ', @failed)  : (),
-        $rsync eq 'failed'                      ? 'rsync does not work'                        : (),
-        $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                   : (),
-        $n{damaged}                             ? files($n{damaged}, 'damaged')                : (),
-        $other                                  ? "$other other documents or images differ"    : (),
-        $missing                                ? files($missing) . ' missing'                 : (),
-        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'    : (),
-        $n{old}                                 ? files($n{old}, 'old')                        : (),
-        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                          : (),
-        $changed ? "Cloudflare adds scripts to $changed web page" . ($changed == 1 ? '' : 's') : (),
+        $modified                               ? "SECURITY: " . files($modified, 'modified') : (),
+        @failed                                 ? 'not fully checked: ' . join(', ', @failed) : (),
+        $rsync eq 'failed'                      ? 'rsync does not work'                       : (),
+        $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
+        $n{damaged}                             ? files($n{damaged}, 'damaged')               : (),
+        $other                                  ? "$other other documents or images differ"   : (),
+        $missing                                ? files($missing) . ' missing'                : (),
+        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'   : (),
+        $n{old}                                 ? files($n{old}, 'old')                       : (),
+        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                         : (),
+        $changed
+        ? "its server changes $changed web page"
+            . ($changed == 1                       ? ''              : 's')
+            . (grep({ /Cloudflare/ } values %kind) ? ' (Cloudflare)' : '')
+        : (),
         );
     my $files = grep { $_->[0] =~ /^\d/ } values %master;
     return {
@@ -1124,7 +1172,7 @@ sub again {
     return;
 }
 
-# Whether a web page only differs in what Cloudflare adds to all pages that it serves.
+# Whether a web page only differs in what servers such as Cloudflare change in all pages.
 sub is_rewritten {
     my ($ours, $theirs) = @_;
     my $page = $theirs;
@@ -1133,8 +1181,15 @@ sub is_rewritten {
     $page =~ s{<script[^>]* src="/cdn-cgi/scripts/[^"<>]*"[^>]*></script>}{}g;
     $page =~ s{(<script[^>]*?) type="[0-9a-f]{24}-text/javascript"}{$1}g;
     my ($x, $y) = map { s/\s+//gr } $ours, $page;
-    return if $page eq $theirs || $x ne $y;
-    return $bot ? 'a script for bot detection that Cloudflare adds' : 'scripts that Cloudflare rewrites';
+    return
+          $bot             ? 'a script for bot detection that Cloudflare adds'
+        : $page ne $theirs ? 'scripts that Cloudflare rewrites'
+        : 'white space that the server changes'
+        if $x eq $y;
+
+    # Bytes that are not UTF-8 can become replacement characters.
+    s/(\xef\xbf\xbd|[\x80-\xff])+/?/g for $x, $y;
+    return $x eq $y && $theirs =~ /\xef\xbf\xbd/ ? 'characters that the server replaces' : ();
 }
 
 # What a changed copy is: damaged, minor, docs if only documentation changed, or bad with the
@@ -1146,7 +1201,7 @@ sub classify {
     return ('damaged', sprintf 'cut off after %d bytes', length $b)
         if length $b < length $a && $b eq substr $a, 0, length $b;
     return ('damaged', 'fails its own check') if !intact($copy) && intact($ours);
-    my $kind = $path =~ /\.html?$/i && is_rewritten($a, $b) || minor($ours, $copy);
+    my $kind = $path =~ /\.(html?|css)$/i && is_rewritten($a, $b) || minor($ours, $copy);
     return ('minor', $kind) if $kind;
     my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
     return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text;
