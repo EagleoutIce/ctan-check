@@ -41,11 +41,19 @@ my $zip = slurp('ctan-check.evidence/master/c/b.zip');
 substr($zip, 100, 4) = 'XXXX';
 spew('ctan-check.evidence/bad.example_ctan/rsync/c/b.zip', $zip);
 
+# Single bits that flipped, as on a failing disk.
+my $flipped = slurp('ctan-check.evidence/master/c/b.zip');
+substr($flipped, 200 + 3 * $_, 1) ^= chr 1 << $_ % 8 for 1 .. 500;
+spew('ctan-check.evidence/master/c/d.zip',                 slurp('ctan-check.evidence/master/c/b.zip'));
+spew('ctan-check.evidence/bad.example_ctan/rsync/c/d.zip', $flipped);
+
 spew('ctan-check.csv', <<"END");
 path,size,modified,md5,problem,differs,$bad,$ok
 c/a.sty,10,2026/01/01 00:00:00,abc,SECURITY,1,bad size=10 time=2026/01/02 00:00:00 md5=def,hash
 c/b.zip,99,2026/01/01 00:00:00,abc,check,1,"damaged fails its own check, size=99",hash
 c/c.sty,10,2026/01/01 00:00:00,abc,,0,hash,hash
+c/d.zip,99,2026/01/01 00:00:00,abc,check,1,"damaged fails its own check, size=99",hash
+c/e.txt,10,2026/01/01 00:00:00,abc,check,1,"minor line endings, size=11",hash
 c/pkg/doc/x.tex,10,2026/01/01 00:00:00,abc,check,1,missing,hash
 c/pkg.zip,10,2026/01/01 00:00:00,abc,,0,hash,hash
 END
@@ -74,6 +82,15 @@ like $page, qr/<span class="same">size=10<\/span> time=2026\/01\/01 00:00:00 md5
     'what is the same is gray';
 like slurp('site/diff/bad.example_ctan_c_a.sty.txt'), qr/^-\\def\\a\{1\}\n\+\\def\\a\{2\}$/m, 'diff of text';
 like slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/differ in 1 regions.*bad CRC/s, 'diff of a zip file';
+like slurp('site/diff/bad.example_ctan_c_d.zip.txt'), qr/differ in a single bit/,
+    'flipped bits are explained';
+unlike slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/single bit/, 'other changes are not called so';
+like $page,
+    qr{searched at <a href="https://bad\.example/ctan/c/pkg/doc/x\.tex">.*searched at rsync://bad\.example/ctan/c/pkg/doc/x\.tex<br>should be as on rsync://[^<]*/CTAN/c/pkg/doc/x\.tex<},
+    'places of a missing file';
+like $page,
+    qr{Files that differ.*a\.sty</b>.*<details><summary>Harmless differences \(1\)</summary>.*e\.txt</b>}s,
+    'harmless differences are folded';
 like slurp('site/summary.md'),              qr/Possible attacks.*bad\.example/s, 'summary';
 like slurp('history/2026-01-02.csv'),       qr/^mirror,status/,                  'history of mirrors';
 like slurp('history/2026-01-02-files.csv'), qr/c\/a\.sty.*\n.*c\/b\.zip/,        'history of findings';

@@ -37,8 +37,22 @@ my %reason = (
     time    => ['other time',    'same size, other time'],
     link    => ['link',          'a link instead of a file, or the other way round'],
 );
+
+# The order of findings, the important ones first. Those from 5 on are harmless.
+my %weight = (
+    bad     => 0,
+    size    => 0,
+    damaged => 1,
+    old     => 2,
+    missing => 2,
+    link    => 3,
+    docs    => 3,
+    extra   => 4,
+    time    => 4,
+    map { $_ => 5 } qw(comment script known minor)
+);
 my $critical = 'TeX reads such files or they run code, so this could be an attack';
-my @order = (qw(MODIFIED DAMAGED DIFFERS MISSING OUTDATED INCOMPLETE OK BLOCKED DOWN SKIPPED), 'not checked');
+my @order = (qw(MODIFIED DAMAGED OUTDATED MISSING DIFFERS INCOMPLETE OK BLOCKED DOWN SKIPPED), 'not checked');
 
 sub key { return $_[0] =~ s{^\w+://}{}r =~ s/[^\w.-]/_/gr }
 
@@ -117,8 +131,11 @@ sub cell {
 
 sub table {
     my ($caption, $head, @rows) = @_;
-    return join '', $caption ? "<h2>$caption</h2>\n" : '', '<table>', "\n<tr>",
-        (map { cell('th', $_) } @$head), "</tr>\n", (
+    my ($open, $close) =
+        $caption =~ /^Harmless/
+        ? ("<details><summary>$caption (@{[scalar @rows]})</summary>\n", "</details>\n")
+        : ($caption ? "<h2>$caption</h2>\n" : '', '');
+    return join '', $open, '<table>', "\n<tr>", (map { cell('th', $_) } @$head), "</tr>\n", (
         map {
                   '<tr>'
                 . join('', map { cell('td', $_) } @$_)
@@ -127,7 +144,7 @@ sub table {
         ),
         "</table>\n",
         '<p><button data-download="' . lc($caption || 'mirrors') =~
-        s/\W+/-/gr . '.csv">Download this table as CSV</button></p>' . "\n";
+        s/\W+/-/gr . '.csv">Download this table as CSV</button></p>' . "\n" . $close;
 }
 
 # What differs between the kept copy and the master's copy: a unified diff of
@@ -146,6 +163,28 @@ sub diff {
     $text ||= bytes($ours, $copy) . ($path =~ /\.zip$/i ? zip($ours, $copy) : '');
     write_file($file, $text);
     return $file;
+}
+
+# Where a missing file was searched on the mirror, and where it is on the master.
+my $MASTER = $ENV{CTAN_MASTER} // 'rsync://rsync.dante.ctan.org/CTAN';
+
+sub places {
+    my ($m, $path) = @_;
+    my ($rsync) = ($m->{notice} // '') =~ m{^rsync works at (rsync://\S+)};
+    $rsync //= $m->{rsync};
+    my @searched = (
+        $m->{web} && $m->{web_check} eq 'ok'   ? $m->{web} : (),
+        $rsync    && $m->{rsync_check} eq 'ok' ? $rsync    : ()
+    );
+
+    # The finding can be from an earlier run, when the mirror still answered.
+    @searched = grep { $_ } $m->{web}, $rsync if !@searched;
+    my $link = sub {
+        my $url = "$_[0]/" . $path =~ s{([^A-Za-z0-9._~/-])}{sprintf '%%%02X', ord $1}ger;
+        return $url =~ /^http/ ? anchor($url, "$_[0]/$path") : html("$_[0]/$path");
+    };
+    return join '<br>', (map { 'searched at ' . $link->($_) } @searched),
+        'should be as on ' . $link->($MASTER);
 }
 
 # The output of a command, or nothing if it cannot run.
@@ -171,6 +210,18 @@ sub bytes {
     }
     my $text = sprintf "Binary file. Master %d bytes, mirror %d bytes. %d bytes differ in %d regions.\n",
         length $a, length $b, ($xor =~ tr/\x01//), scalar @ranges;
+
+    # The same rule as is_flipped in ctan-check.
+    my $diff  = $a ^ $b;
+    my $flips = $diff =~ tr/\x01\x02\x04\x08\x10\x20\x40\x80//;
+    my $count = $xor  =~ tr/\x01//;
+    $text .=
+          "$flips of them differ in a single bit, as from a failing disk or memory. This is no attack,\n"
+        . "but the file is broken.\n"
+        if length $a == length $b
+        && $count >= 32
+        && $flips >= $count / 2
+        && 6 <= grep { index($diff, chr 1 << $_) >= 0 } 0 .. 7;
     $text .= sprintf "Different from byte %d on, as the sizes differ.\n", min(length $a, length $b)
         if length $a != length $b;
     $text .=
@@ -293,8 +344,8 @@ for my $file (sort glob "\Q$history\E/*.csv") {
 # A page per mirror: findings, possible attacks first, then the history.
 for my $m (@list) {
     my $name = $m->{web} || $m->{rsync};
-    my @rows = map {
-        my ($problem, $path, $size, $time, $md5, $code, $detail) = @$_;
+    my $row  = sub {
+        my ($problem, $path, $size, $time, $md5, $code, $detail) = @{ $_[0] };
         my ($kind) = $detail =~ /^(.*), (?:size|time|md5)=/;
         my ($why, $full) = @{ $reason{$code} };
         $why  .= ($code eq 'minor' ? ' ' : ': ') . $kind if $kind && $code ne 'script';
@@ -302,15 +353,23 @@ for my $m (@list) {
         my $ours   = "size=$size time=$time" . ($md5 && " md5=$md5");
         my $theirs = $detail =~ s/^.*, (?=(size|time|md5)=)//r;
         my $diff   = diff($name, $path);
-        [
+        return [
             qq(<span class="$problem" data-key="@{[$problem eq 'SECURITY' ? 0 : 1]}">$problem</span>),
             path($path),
             qq(<span class="reason" title="@{[html($full)]}">) . html($why) . '</span>',
             version($ours,   $theirs),
             version($theirs, $ours),
-            $diff && anchor("../$diff", 'diff')
+            $code eq 'missing' ? places($m, $path) : $diff && anchor("../$diff", 'diff')
         ];
-    } sort { $a->[0] cmp $b->[0] || $a->[1] cmp $b->[1] } @{ $found{$name} // [] };
+    };
+
+    # What breaks or endangers something comes first, and what is harmless is folded.
+    my @found =
+        sort { $weight{ $a->[5] } <=> $weight{ $b->[5] } || $a->[0] cmp $b->[0] || $a->[1] cmp $b->[1] }
+        @{ $found{$name} // [] };
+    my @columns  = qw(Problem File Reason Master Mirror Diff);
+    my @harmless = map { $row->($_) } grep { $weight{ $_->[5] } >= 5 } @found;
+    my @rows     = map { $row->($_) } grep { $weight{ $_->[5] } < 5 } @found;
     page(
         'mirror/' . key($name) . '.html', $name, <<"END",
 <p><a href="../">All mirrors</a></p>
@@ -323,11 +382,13 @@ copy, and it is not an older version. This could be an attack.</dd>
 <dt class="check">check</dt><dd>An older, missing, broken or extra file, or a difference that is harmless
 (only dates or line endings) or was looked at before.</dd>
 <dt>Master, Mirror</dt><dd>Size, time and MD5 of the file on each, gray if they are the same.</dd>
-<dt>Diff</dt><dd>The mirror's copy against the master's copy at the time of the check.</dd>
+<dt>Diff</dt><dd>The mirror's copy against the master's copy at the time of the check. For a missing
+file, where it was searched on the mirror and where it is on the master.</dd>
 </dl>
 <p>Click a column title to sort.</p>
 END
-        ['Files that differ', [qw(Problem File Reason Master Mirror Diff)], @rows],
+        ['Files that differ', \@columns, @rows],
+        @harmless ? ['Harmless differences', \@columns, @harmless] : (),
         [
             'History',
             ['Status', 'Date', 'Verified', 'Hours behind', 'Differences', 'Findings'],

@@ -135,6 +135,17 @@ sub background_child {
                     next;
                 }
 
+                # No answer to the first two requests, and later to the first one for a file.
+                if ($path =~ m{^/sleepy/(timestamp|c/two\.sty)$}) {
+                    my $name = $1 =~ s/\W/_/gr;
+                    open my $log, '+>>', "$tmp/sleepy_$name" or die $!;
+                    print {$log} "$path\n";
+                    $log->flush;
+                    seek $log, 0, 0;
+                    my $count = () = <$log>;
+                    last if $count <= ($name eq 'timestamp' ? 2 : 1);
+                }
+
                 # Refuse all but the first file.
                 if ($path =~ m{^/(refusing)/(?!timestamp)}) {
                     open my $log, '>>', "$tmp/refused" or die $!;
@@ -549,6 +560,60 @@ settle(map { ("$_/z", "$_/c") } qw(zmaster zsty zpdf zgarble zcut));
     like $z->{"$rsync/zsty"}, qr/^bad z\.sty: line 1 is now "\\def\\z\{2\}"/, 'the changed line is named';
 }
 
+# Servers that do not answer at first are asked again.
+system 'cp', '-a', "$www/master", "$www/sleepy";
+is_deeply [check('sleepy', "$web/sleepy")], [0, { sleepy => 'OK' }], 'a server that answers late is not down';
+is read_csv('sleepy.mirrors')->[0]{verified}, '100.00%', 'failed downloads are tried again';
+
+# Single bits that flipped in a file without a checksum are damage. Hidden files are no loss.
+system 'cp', '-a', "$www/master", "$www/fonts";
+spew('fonts/f/a.vf',  join('', map { chr(($_ * 7) % 251) } 1 .. 800), 30 * $day);
+spew('fonts/f/.make', "all:\n",                                       30 * $day);
+settle('fonts/f');
+system 'cp', '-a', "$www/fonts", "$www/$_" for qw(flipped replaced);
+spew('flipped/f/a.vf',  join('', map { chr(($_ * 7) % 251 ^ 1 << $_ % 8) } 1 .. 800), 30 * $day);
+spew('replaced/f/a.vf', join('', map { chr(($_ * 11 + 5) % 253) } 1 .. 800),          30 * $day);
+unlink "$www/$_/f/.make" for qw(flipped replaced);
+settle(map { "$_/f" } qw(flipped replaced));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/fonts";
+    is_deeply [check('fonts', map { "$web/$_" } qw(flipped replaced))],
+        [1, { flipped => 'DAMAGED 1 damaged; 1 missing', replaced => 'MODIFIED 1 bad; 1 missing' }],
+        'flipped bits are damage, other content is not';
+    like read_csv('fonts.mirrors')->[0]{warning}, qr/1 hidden, PHP or obsolete file missing/,
+        'a missing hidden file is only a warning';
+}
+
+# A mirror that only copies the timestamp.
+system 'cp', '-a', "$www/master", "$www/synced";
+spew("synced/s/$_.sty", "new $_\n", 30 * $day) for 1 .. 20;
+settle('synced/s');
+system 'cp', '-a', "$www/synced", "$www/frozen";
+spew("frozen/s/$_.sty", "old $_\n", 60 * $day) for 1 .. 20;
+settle('frozen/s');
+{
+    local $ENV{CTAN_MASTER} = "$rsync/synced";
+    is_deeply [check('frozen', "$rsync/frozen")], [0, { frozen => 'OUTDATED 20 old' }], 'old files';
+    like read_csv('frozen.mirrors')->[0]{warning}, qr/timestamp looks wrong, half .* over (29|30) days ago/,
+        'the timestamp does not fit the files';
+}
+
+# Programs of the core packages are checked again each time, even if size and time are the same.
+system 'cp', '-a', "$www/master", "$www/core";
+spew('core/support/latexmk/latexmk.pl', "print 1;\n", 30 * $day);
+settle(map { "core/$_" } 'support', 'support/latexmk');
+system 'cp', '-a', "$www/core", "$www/$_" for qw(rotrsync rotweb);
+{
+    local $ENV{CTAN_MASTER} = "$rsync/core";
+    for (["$rsync/rotrsync", 'rotrsync'], ["$web/rotweb", 'rotweb']) {
+        my ($url, $name) = @$_;
+        is_deeply [check($name, $url)], [0, { $name => 'OK' }], "$name is fine at first";
+        spew("$name/support/latexmk/latexmk.pl", "print 2;\n", 30 * $day);
+        is_deeply [check($name, qw(-d 0 -n 1), $url)], [1, { $name => 'MODIFIED 1 bad' }],
+            "$name: a later change is found";
+    }
+}
+
 # Downloads over HTTP(S) are not checked by the protocol: a second download tells our errors
 # from a mirror that sends other bytes each time.
 system 'cp', '-a', "$www/master", "$www/$_" for qw(flaky noisy);
@@ -572,7 +637,7 @@ system 'cp', '-a', "$www/pages", "$www/$_" for qw(cloudflare rewriting wrapping 
         0,
         {
             cloudflare => 'OK 1 minor',
-            rewriting  => 'DIFFERS 1 docs',
+            rewriting  => 'OK 1 minor',
             wrapping   => 'OK 1 minor',
             wrapscript => 'DIFFERS 1 docs'
         }

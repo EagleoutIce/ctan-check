@@ -33,7 +33,7 @@ A mirror is a URL from `mirrors.csv`, or `web-url[,rsync-url]`; new ones are
 added there. Environment: `CTAN_MASTER` (rsync URL), `CTAN_MIRRORS`,
 `CTAN_KNOWN`, `CTAN_CACHE` (TeX Live key), `CTAN_SAVE` (seconds between saves,
 600), `CTAN_RATE` (requests per second to a mirror, one after another on one connection, `10/s`), `CTAN_AGAIN` (seconds before
-asking again for missing files, 60), `CTAN_TIME` (seconds for the downloads from a mirror, 2700), `CTAN_PART` (`i/n`: with `-a`, check only part i of n,
+asking again for missing files and silent servers, 60), `CTAN_TIME` (seconds for the downloads from a mirror, 2700), `CTAN_PART` (`i/n`: with `-a`, check only part i of n,
 for several machines; mirrors on one server stay in one part).
 
 Exit status: 0 without modified files, 1 with some, 2 if the check failed or
@@ -46,13 +46,25 @@ was stopped.
 - Other mirrors serve random files and archives over HTTP(S), 1000 per run.
   Files that were verified are not asked for again while they stay the same, so
   each run checks new ones. All 70 GB over HTTP(S) would take days per mirror.
+- Core packages (TikZ/PGF, KOMA-Script, the LaTeX base, beamer, biblatex, ...) and programs (latexmk, biber,
+  arara, every `.exe`, `.jar`, `.pl`, ...) come first. Mirrors that hash check the core's archives and programs again
+  each time, also if they were fine before. From the others up to 200 MB of them are downloaded again.
+  Files larger than `-s` are only checked on mirrors that hash.
+- A server that does not answer over HTTP(S) is asked again after 1, 5 and 15 minutes, one whose rsync fails after
+  1 and 5. Downloads that got no answer are tried once more. The daily check then asks mirrors that are still
+  DOWN or BLOCKED from another machine.
+- The hours behind are from the `timestamp` file of the mirror. A warning tells when at least 20 old files changed
+  on the master long before that, as some mirrors copy the timestamp but not all files.
 - Files updated in the last 24 hours, and older versions, count as outdated.
 - A package is a directory with a zip of it beside it. When one of its files is
   new, all of them count as new, as updates bring files with older times.
 - Files a mirror lacks over HTTP(S) are asked for again a minute later, and are
   the first to be checked in the next run.
 - Each mirror gets its own random sample of files.
-- Missing files in `obsolete/` only give a warning. Their content is still checked.
+- Missing files only give a warning in `obsolete/`, if they are hidden (`.make`), or if they are PHP or object
+  files, as many servers skip or refuse these. Their content is still checked.
+- A copy of the same size in which most differing bytes differ in a single bit is damaged, not modified: that is
+  a failing disk or memory.
 - Files in a directory that the master wrote anew during the check, such as
   `install/`, are not counted as missing.
 - Differences in line endings, dates or gzip headers count as minor, broken
@@ -71,9 +83,9 @@ was stopped.
 ## Output
 
 Status of a mirror, the worst finding first: MODIFIED (files that TeX reads or
-that run code differ), DAMAGED (broken archives), DIFFERS (documentation or
-pictures differ, or only TeX comments differ), MISSING (files missing, outside `obsolete/`), OUTDATED (behind,
-or old versions), INCOMPLETE (stopped, or many requests failed), OK, BLOCKED (answers with a web page such as a
+that run code differ), DAMAGED (broken archives or flipped bits), OUTDATED (behind,
+or old versions), MISSING (files missing that matter), DIFFERS (documentation or
+pictures differ, or only TeX comments differ), INCOMPLETE (stopped, or many requests failed), OK, BLOCKED (answers with a web page such as a
 bot check instead of files), DOWN.
 
 Cells of `ctan-check.csv`: `ok` same size and time, `hash` same MD5, `late`

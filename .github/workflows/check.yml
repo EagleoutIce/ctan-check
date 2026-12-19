@@ -107,7 +107,7 @@ jobs:
     if: always() && needs.test.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     needs: [test, mirrors]
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     env:
       CTAN_CACHE: ${{ github.workspace }}/cache
     permissions:
@@ -134,6 +134,19 @@ jobs:
           ls -d parts/part-* >/dev/null || exit 0
           ./ctan-check -m parts/part-*
           cat parts/part-*/ctan-check.log >ctan-check.log
+      # Some servers do not answer one machine, but do answer another.
+      - name: Ask mirrors that did not answer again
+        if: hashFiles('ctan-check.log') != ''
+        env:
+          CTAN_TIME: 900
+        run: |
+          mapfile -t silent < <(awk -F'\t' '$1 ~ /^(DOWN|BLOCKED)$/ { print $5 }' ctan-check.log | sort -u)
+          [[ ${#silent[@]} == 0 ]] && exit 0
+          timeout -s INT 80m ./ctan-check -j 24 -d 0 -n 5000 "${silent[@]}" 2>&1 | tee again.log || true
+          cat again.log >>ctan-check.log
+      - name: Security findings
+        if: hashFiles('ctan-check.log') != ''
+        run: |
           # Security findings fail the run, as with one machine.
           ! grep -q $'^MODIFIED\t' ctan-check.log
       - uses: actions/cache/save@v6

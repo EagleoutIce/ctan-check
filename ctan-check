@@ -20,19 +20,21 @@ use Text::CSV;
 use Time::HiRes qw(sleep);
 use Time::Local qw(timegm);
 
-my $MASTER   = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
-my $MIRRORS  = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
-my $KNOWN    = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
-my $CACHE    = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
-my $RATE     = $ENV{CTAN_RATE}    // '10/s';    # one request after another, on one connection
-my $WEB_TIME = $ENV{CTAN_TIME}    // 2700;      # seconds for the downloads from a mirror
-my $BYTES   = 1e9;                                                            # to download per mirror and run
-my $KEY_URL = 'https://tug.org/texlive/files/texlive.asc';
-my $KEY     = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
-my $TLPDB   = 'systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512';
-my @RSYNC   = qw(timeout --foreground 1h rsync --timeout=300 --contimeout=30);
-my $SAVE    = $ENV{CTAN_SAVE}  // 600;
-my $AGAIN   = $ENV{CTAN_AGAIN} // 60;
+my $MASTER    = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
+my $MIRRORS   = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
+my $KNOWN     = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
+my $CACHE     = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
+my $RATE      = $ENV{CTAN_RATE}    // '10/s';                  # one request after another, on one connection
+my $WEB_TIME  = $ENV{CTAN_TIME}    // 2700;                    # seconds for the downloads from a mirror
+my $BYTES     = 1e9;                                           # to download per mirror and run
+my $VITAL     = 2e8;                                           # of these, to check files again that were fine
+my $KEY_URL   = 'https://tug.org/texlive/files/texlive.asc';
+my $KEY       = 'C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC';
+my $TLPDB     = 'systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512';
+my @RSYNC     = qw(timeout --foreground 1h rsync --timeout=300 --contimeout=30);
+my $SAVE      = $ENV{CTAN_SAVE}  // 600;
+my $AGAIN     = $ENV{CTAN_AGAIN} // 60;
+my @WAIT      = map { $_ * $AGAIN } 1, 5, 15;    # seconds before each retry of a server that does not answer
 my $LIST_TIME = '20m';
 my @FILE      = qw(path size modified md5);
 my @MIRROR = qw(web rsync official protocols checked status warning verified web_check rsync_check server_hash
@@ -40,7 +42,7 @@ my @MIRROR = qw(web rsync official protocols checked status warning verified web
 
 $ENV{LC_ALL}              = 'C';
 $ENV{TZ}                  = 'UTC';
-$ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
+$ENV{RSYNC_CHECKSUM_LIST} = 'md5';               # the only one that all versions have
 
 # Findings that need a look, the others are harmless.
 my %PROBLEM = (
@@ -439,20 +441,28 @@ sub hashable {
 # List a mirror, keep what differs from the master, and test whether it hashes files.
 sub compare {
     my ($m) = @_;
-    my ($seen, $count, %delta, @message) = ('', 0);
+    my ($seen, $count, %delta, @message, $done);
     return {} if $m->{rsync} eq '-';
-    my $done = list(
-        $m->{rsync},
-        sub {
-            my ($path, $size, $time, $type) = @_;
-            return if $type eq 'd';
-            $count++;
-            my $here = $master{$path};
-            vec($seen, $here->[2], 1) = 1 if $here;
-            $delta{$path} = [$size, $time] unless $here && $here->[0] eq $size && $here->[1] eq $time;
-        },
-        \@message
-    );
+
+    # Servers can be busy for a while. A slow listing would be slow again, and all mirrors wait for it.
+    for my $wait (0, $m->{tried} ? () : @WAIT[0, 1]) {
+        sleep $wait;
+        ($seen, $count) = ('', 0);
+        %delta = @message = ();
+        $done  = list(
+            $m->{rsync},
+            sub {
+                my ($path, $size, $time, $type) = @_;
+                return if $type eq 'd';
+                $count++;
+                my $here = $master{$path};
+                vec($seen, $here->[2], 1) = 1 if $here;
+                $delta{$path} = [$size, $time] unless $here && $here->[0] eq $size && $here->[1] eq $time;
+            },
+            \@message
+        );
+        last if $done && $count || $? >> 8 == 124 || grep { /unknown module/i } @message;
+    }
     my $notice = join '; ', ($? >> 8 == 124 ? "rsync is too slow, listing took over $LIST_TIME" : ()),
         notice(@message) || ();
     if (!$count && !$m->{tried}++) {
@@ -507,6 +517,16 @@ sub unverified {
     return @first, @rest;
 }
 
+# Files that are always checked, also if they were fine before, as disks fail and files can be changed
+# without a new time. Small ones first. Files that a listing shows to differ are judged by that.
+sub vital {
+    my ($m) = @_;
+    my $left = $VITAL;
+    return grep { $m->{checksum} || ($left -= $master{$_}[0]) >= 0 }
+        sort { $master{$a}[0] <=> $master{$b}[0] }
+        grep { is_vital($_) && hashable($_) && !$moved{$_} && !exists $m->{delta}{$_} } @paths;
+}
+
 # Choose what to hash: all on the server if it can, else downloads; some always over HTTP(S).
 sub choose {
     my ($m) = @_;
@@ -514,12 +534,20 @@ sub choose {
     my @files = unverified($m);
     if ($m->{checksum}) {
         my $left = $opt{b} * 1e9;
+        @files = grep { !$seen{$_}++ } vital($m), @files;
         @files = grep { ($left -= $master{$_}[0]) >= 0 } @files if $left;
     }
     else {
-        # Some archives first, as people download them.
+        # Core packages first, then programs in up to half of the download, and some archives,
+        # as people download them.
         @files = grep { hashable($_) } @files;
-        @files = ((grep { is_download($_) } @files)[0 .. 499], @files);
+        my $left = $BYTES / 2;
+        @files = (
+            vital($m),
+            (grep { is_core($_) } @files),
+            (grep { is_program($_) && ($left -= $master{$_}[0]) >= 0 } @files),
+            (grep { is_download($_) } @files)[0 .. 499], @files
+        );
         @files = grep { defined && !$seen{$_}++ } @files;
     }
     my $count = $m->{listed} ? $opt{w} : $opt{n};
@@ -564,8 +592,9 @@ sub check_content {
 
         # A server that does not answer at first would make every download wait for a timeout.
         my %answer = web_files($m->{web}, $web, 'timestamp');
-        if (!is_answer($answer{timestamp}[0] // '')) {
-            sleep $AGAIN;
+        for my $wait (@WAIT) {
+            last if is_answer($answer{timestamp}[0] // '');
+            sleep $wait;
             %answer = web_files($m->{web}, $web, 'timestamp');
         }
         %answer = (%answer, downloads($m, $web, @{ $m->{web_files} }))
@@ -590,6 +619,24 @@ sub check_content {
             $found{$path} = 'bad'     if $code{$path} eq '200.63';         # larger than any chosen file
             $found{$path} = 'missing' if $code{$path} =~ /^(404|410)\./;
         }
+
+        # A mirror can be in the middle of a sync, or fail or answer wrongly once: ask again later.
+        my $works = ($code{timestamp} // '') =~ /^200\./;
+        my @again = grep {
+            ($found{$_} // '') eq 'missing' || $works && $code{$_} =~ /^(000|200)\./ && !is_answer($code{$_})
+        } keys %code;
+        if (@again) {
+            sleep $AGAIN;
+            my %again = web_files($m->{web}, $web, @again);
+            for my $path (@again) {
+                my $code = $again{$path}[0] // '';
+                $code{$path} = $code if is_answer($code);
+                unlink "$web/$path" if $code ne '200.0';
+                delete $found{$path};
+                $found{$path} = 'bad'     if $code eq '200.63';
+                $found{$path} = 'missing' if $code =~ /^(404|410)\./;
+            }
+        }
         $answers = grep { is_answer($_) } values %code;
 
         # The most frequent failure.
@@ -597,20 +644,6 @@ sub check_content {
         $times{ /^(000|200)\.(\d+)/ ? "curl error $2" : /^(\d+)/ ? "HTTP $1" : $_ }++
             for grep { !is_answer($_) } values %code;
         ($m->{failure}) = sort { $times{$b} <=> $times{$a} || $a cmp $b } keys %times;
-
-        # A mirror can be in the middle of a sync, or answer wrongly once: ask again later.
-        my @gone = grep { ($found{$_} // '') eq 'missing' } keys %code;
-        if (@gone) {
-            sleep $AGAIN;
-            my %again = web_files($m->{web}, $web, @gone);
-            for my $path (@gone) {
-                my $code = $again{$path}[0] // '';
-                unlink "$web/$path" if $code ne '200.0';
-                next                if $code =~ /^(404|410)\./;
-                delete $found{$path};
-                $found{$path} = 'bad' if $code eq '200.63';
-            }
-        }
     }
     delete $found{timestamp};
     my (%seen, %there);
@@ -695,6 +728,34 @@ sub is_page {
 # What people download most: installers and the archives of packages.
 sub is_download {
     return $_[0] =~ m{^systems/texlive/tlnet/install-tl|^install/|\.zip$};
+}
+
+# Packages and programs that most people use.
+sub is_core {
+    return $_[0] =~ m{^(?:
+        graphics/pgf/base
+        | macros/latex/(?:base|required)
+        | macros/latex/contrib/(?:beamer|biblatex|fontspec|geometry|hyperref|koma-script|listings|memoir
+            |microtype|minted|siunitx|tcolorbox)
+        | support/(?:arara|latexindent|latexmk|texcount|texdoc)
+        | biblio/biber
+        )(?:/|\.zip$)
+        | ^systems/texlive/tlnet/(?:install-tl|update-tlmgr)
+        | ^systems/texlive/tlnet/archive/(?:arara|beamer|biber|biblatex|koma-script|latex|latexindent|latexmk|pgf
+            |texcount|texdoc)(?:\.(?:windows|[a-z0-9_]+-[a-z0-9]+))?\.r\d+\.tar\.xz$}x;
+}
+
+# Programs and scripts, also those of TeX Live, which are in an archive per platform.
+sub is_program {
+    return $_[0] =~
+        m{\.(exe|dll|so|dylib|msi|pkg|dmg|jar|com|cmd|bat|ps1|vbs|sh|pl|pm|py|lua|tlu|rb|run|deb|rpm
+        |appimage)$
+        | ^systems/texlive/tlnet/archive/[^/]+\.(?:windows|[a-z0-9_]+-[a-z0-9]+)\.r\d+\.tar\.xz$}ix;
+}
+
+# The archives and programs of the core, which are checked again each time.
+sub is_vital {
+    return is_core($_[0]) && (is_program($_[0]) || $_[0] =~ /\.(zip|gz|xz)$/i);
 }
 
 # Files with another size are worth a copy, those that should be up to date first.
@@ -803,18 +864,18 @@ sub summary {
     while ($m->{column} =~ /[bs]/g) { $modified++ if is_critical($paths[$-[0]]) }
     my $other = $n{bad} + $n{size} + $n{docs} - $modified;
 
-    # Files in obsolete/ are no longer maintained, mirrors that lack them only get a warning.
+    # Mirrors that lack files that nobody needs only get a warning.
     my $obsolete = 0;
-    while ($m->{column} =~ /m/g) { $obsolete++ if $paths[$-[0]] =~ m{^obsolete/} }
+    while ($m->{column} =~ /m/g) { $obsolete++ if is_optional($paths[$-[0]]) }
     my $missing = $n{missing} - $obsolete;
     my $status =
           $m->{is_partial}                         ? 'INCOMPLETE'
         : $modified                                ? 'MODIFIED'
         : $n{damaged}                              ? 'DAMAGED'
-        : $other || $n{comment}                    ? 'DIFFERS'
         : "$web$rsync" !~ /ok/                     ? ($web eq 'blocked' ? 'BLOCKED' : 'DOWN')
-        : $missing                                 ? 'MISSING'
         : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
+        : $missing                                 ? 'MISSING'
+        : $other || $n{comment}                    ? 'DIFFERS'
         : $failed                                  ? 'INCOMPLETE'
         :                                            'OK';
     my @failed = (
@@ -830,6 +891,15 @@ sub summary {
         $m->{is_partial} || $m->{copied} ? () : 'not all files could be hashed',
         $few                             ? "$few of $asked web requests failed$failure" : (),
     );
+
+    # A mirror can copy the timestamp but not the files: then its old files changed long before it.
+    my ($stale, @old) = (0);
+    if ($n{old} >= 20) {
+        while ($m->{column} =~ /o/g) { push @old, $master{ $paths[$-[0]] }[1] }
+        my ($year, $month, $day) = (sort @old)[$#old / 2] =~ m{^(\d+)/(\d+)/(\d+)};
+        my $age = int(($now - timegm(0, 0, 0, $day, $month - 1, $year)) / 86400);
+        $stale = $age if 24 * $age > ($lag || 0) + 72;
+    }
     my %kind    = (%{ $detail{ $m->{name} } // {} }, %{ $m->{details} // {} });
     my $changed = grep {
                $kind{$_} =~ /that (Cloudflare|the server) /
@@ -838,17 +908,18 @@ sub summary {
     } keys %kind;
     my $warning = join '; ',
         (
-        $modified                               ? "SECURITY: " . files($modified, 'modified') : (),
-        @failed                                 ? 'not fully checked: ' . join(', ', @failed) : (),
-        $rsync eq 'failed'                      ? 'rsync does not work'                       : (),
-        $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                  : (),
-        $n{damaged}                             ? files($n{damaged}, 'damaged')               : (),
-        $other                                  ? "$other other documents or images differ"   : (),
-        $n{comment}                             ? files($n{comment}) . ' with other comments' : (),
-        $missing                                ? files($missing) . ' missing'                : (),
-        $obsolete                               ? files($obsolete, 'obsolete') . ' missing'   : (),
-        $n{old}                                 ? files($n{old}, 'old')                       : (),
-        $lag ne '' && $lag >= $opt{g}           ? "$lag hours behind"                         : (),
+        $modified                               ? "SECURITY: " . files($modified, 'modified')    : (),
+        @failed                                 ? 'not fully checked: ' . join(', ', @failed)    : (),
+        $rsync eq 'failed'                      ? 'rsync does not work'                          : (),
+        $m->{notice} =~ /^rsync works at (\S+)/ ? "wrong rsync path, use $1"                     : (),
+        $n{damaged}                             ? files($n{damaged}, 'damaged')                  : (),
+        $other                                  ? "$other other documents or images differ"      : (),
+        $n{comment}                             ? files($n{comment}) . ' with other comments'    : (),
+        $missing                                ? files($missing) . ' missing'                   : (),
+        $obsolete                     ? files($obsolete, 'hidden, PHP or obsolete') . ' missing' : (),
+        $n{old}                       ? files($n{old}, 'old')                                    : (),
+        $lag ne '' && $lag >= $opt{g} ? "$lag hours behind"                                      : (),
+        $stale ? "its timestamp looks wrong, half of the old files changed over $stale days ago" : (),
         $changed
         ? "its server changes $changed web page"
             . ($changed == 1                       ? ''              : 's')
@@ -1214,9 +1285,12 @@ sub is_rewritten {
         s{<script[^>]*>[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/[^<]*</script>}{}g;
     $page =~ s{<script[^>]* src="/cdn-cgi/scripts/[^"<>]*"[^>]*></script>}{}g;
     $page =~ s{(<script[^>]*?) type="[0-9a-f]{24}-text/javascript"}{$1}g;
+    my $track = $page =~
+        s{<script>\s*with\(document\)with\(body\)[^<]*id="tb-beacon-aplus"[^<]*\.alicdn\.com/[^<]*</script>}{}g;
     my ($x, $y) = map { s/\s+//gr } $ours, $page;
     return
-          $bot             ? 'a script for bot detection that Cloudflare adds'
+          $track           ? 'an analytics script that the server adds'
+        : $bot             ? 'a script for bot detection that Cloudflare adds'
         : $page ne $theirs ? 'scripts that Cloudflare rewrites'
         : 'white space that the server changes'
         if $x eq $y;
@@ -1229,10 +1303,30 @@ sub is_rewritten {
     };
     return 'a header and footer that the server adds'
         if length $x && index($y, $x) >= 0 && $risky->($theirs) <= $risky->($ours);
+    return 'links that the server changes to https' if $x =~ s{http://}{https://}gr eq $y;
+
+    # Others add text within the page, such as more <meta> tags: all of ours is still there in order.
+    my ($mine, @theirs) = ([$ours =~ /<[^>]*>|[^<\s]+/g], $page =~ /<[^>]*>|[^<\s]+/g);
+    my $next = 0;
+    for (@theirs) { $next++ if $next < @$mine && $_ eq $mine->[$next] }
+    return 'text that the server adds' if @$mine && $next == @$mine && $risky->($page) <= $risky->($ours);
 
     # Bytes that are not UTF-8 can become replacement characters.
     s/(\xef\xbf\xbd|[\x80-\xff])+/?/g for $x, $y;
     return $x eq $y && $theirs =~ /\xef\xbf\xbd/ ? 'characters that the server replaces' : ();
+}
+
+# Whether most bytes that differ do so in a single bit, over all bits: a failing disk or memory does
+# that. Other content has few such bytes, and other case of letters is always the same bit.
+sub is_flipped {
+    my ($ours, $theirs) = @_;
+    return if length $ours != length $theirs;
+    my $xor   = $ours ^ $theirs;
+    my $count = length($xor) - ($xor =~ tr/\0//);
+    return
+           $count >= 32
+        && ($xor =~ tr/\x01\x02\x04\x08\x10\x20\x40\x80//) >= $count / 2
+        && 6 <= grep { index($xor, chr 1 << $_) >= 0 } 0 .. 7;
 }
 
 # What a changed copy is: damaged, minor, docs if only documentation changed, or bad with the
@@ -1243,6 +1337,7 @@ sub classify {
     my ($a, $b) = map { slurp($_) } $ours, $copy;
     return ('damaged', sprintf 'cut off after %d bytes', length $b)
         if length $b < length $a && $b eq substr $a, 0, length $b;
+    return ('damaged', 'flipped bits, as from a failing disk or memory') if is_flipped($a, $b);
     return ('damaged', 'fails its own check') if !intact($copy) && intact($ours);
     my $kind = $path =~ /\.(html?|css)$/i && is_rewritten($a, $b) || minor($ours, $copy);
     return ('minor', $kind) if $kind;
@@ -1349,6 +1444,12 @@ sub only_comments {
             split /\n/, s/\r\n?/\n/gr
     } @text;
     return $x eq $y;
+}
+
+# Files that are no loss: those in obsolete/ are no longer maintained, many servers refuse or skip hidden
+# files and object files, and some do not send PHP files.
+sub is_optional {
+    return $_[0] =~ m{^obsolete/|(^|/)\.|\.(php\d?|phtml|o)$}i;
 }
 
 # Files that TeX reads or that run code, unlike documentation and pictures.
