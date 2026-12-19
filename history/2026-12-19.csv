@@ -1,42 +1,39 @@
 mirror,status,checked,verified,hashed,hours_behind,differences,warning
-https://ctan.gonzaleztroyano.es,MODIFIED,2026-12-19T11:15:13Z,15.87%,57618,8,"2 bad; 25 damaged; 28 late","SECURITY: 2 modified files; 25 damaged files"
-https://mirrors.ucr.ac.cr/CTAN,DAMAGED,2026-12-19T09:29:50Z,33.36%,121103,11,"13 damaged; 27 late; 1 known; 1 minor","not fully checked: 155 of 876 web requests failed (page); 13 damaged files"
-https://mirror.dogado.de/tex-archive,DIFFERS,2026-12-19T10:09:32Z,30.54%,110870,4,"17 docs; 1 minor","17 other documents or images differ"
-https://mirror.lyrahosting.com/CTAN,DIFFERS,2026-12-19T10:11:36Z,99.90%,362606,20,"74 docs; 293 late; 7 link; 37 known; 2 minor","74 other documents or images differ"
-https://mirrors.aliyun.com/CTAN,DIFFERS,2026-12-19T10:11:37Z,6.46%,23456,15,"4 docs; 23 late; 23 minor","4 other documents or images differ; its server changes 23 web pages"
-https://mirrors.sukhala.in/ctan,DIFFERS,2026-12-19T10:09:31Z,13.02%,47291,12,"1 docs; 23 late","1 other documents or images differ"
-https://mirrors.ustc.edu.cn/CTAN,DIFFERS,2026-12-19T11:15:12Z,11.58%,42041,1,"2 docs","2 other documents or images differ"
-https://ca.mirrors.cicku.me/ctan,MISSING,2026-12-19T10:11:25Z,23.36%,84790,3,"2 missing; 13 minor","2 files missing; its server changes 12 web pages (Cloudflare)"
-https://ctan.crest.fr/tex-archive,MISSING,2026-12-19T10:17:17Z,23.22%,84311,369,"2 script; 5371 missing; 2801 old; 468 late; 4 minor","5356 files missing; 15 obsolete files missing; 2801 old files; 369 hours behind"
-https://ctan.space-pro.be/tex-archive,MISSING,2026-12-19T10:17:17Z,30.89%,112133,9,"2 script; 1 missing; 24 late; 1 minor","1 file missing"
-https://mirror.accum.se/mirror/CTAN,MISSING,2026-12-19T10:18:57Z,40.96%,148683,4,"2 missing; 1 known; 1 minor","2 files missing"
-https://mirror.lzu.edu.cn/CTAN,MISSING,2026-12-19T09:29:50Z,2.73%,9935,19,"6 missing; 7 late","6 files missing"
-https://mirrors.cloud.tencent.com/CTAN,MISSING,2026-12-19T10:10:25Z,2.39%,8684,17,"3 missing; 10 late","3 files missing"
-https://mirrors.ibiblio.org/pub/mirrors/CTAN,MISSING,2026-12-19T10:17:16Z,12.61%,45788,2,"2658 missing","1 file missing; 2657 obsolete files missing"
-https://mirrors.sjtug.sjtu.edu.cn/ctan,MISSING,2026-12-19T10:18:57Z,14.45%,52455,1,"15 missing; 1 known","14 files missing; 1 obsolete file missing"
-https://muug.ca/mirror/ctan,MISSING,2026-12-19T10:17:17Z,99.99%,362939,1,"2 missing","2 files missing"
-https://us.mirrors.cicku.me/ctan,MISSING,2026-12-19T10:09:31Z,27.00%,98004,3,"2 missing; 21 known; 1 minor","2 files missing"
-http://ctan.mirrors.hoobly.com,OUTDATED,2026-12-19T11:13:21Z,40.40%,146634,251,"253 late","251 hours behind"
+https://ctan.gonzaleztroyano.es,DAMAGED,2026-12-19T13:25:05Z,17.90%,64977,11,"2 damaged; 26 late","2 damaged files"
+http://ctan.mirrors.hoobly.com,OUTDATED,2026-12-19T13:34:15Z,41.55%,150817,254,"189 late","254 hours behind"
+https://ctan.crest.fr/tex-archive,OUTDATED,2026-12-19T13:30:48Z,24.13%,87585,372,"5876 missing; 2202 old; 543 late; 2 minor","5861 files missing; 15 hidden, PHP or obsolete files missing; 2202 old files; 372 hours behind; its timestamp looks wrong, half of the old files changed over 290 days ago"
+https://mirrors.cloud.tencent.com/CTAN,MISSING,2026-12-19T13:34:57Z,2.57%,9351,20,"3 missing; 18 late","3 files missing"
+https://mirrors.ibiblio.org/pub/mirrors/CTAN,MISSING,2026-12-19T13:30:49Z,13.24%,48069,5,"2658 missing","1 file missing; 2657 hidden, PHP or obsolete files missing"
+https://muug.ca/mirror/ctan,MISSING,2026-12-19T13:30:49Z,99.99%,362939,0,"2 missing","2 files missing"
+https://mirror.dogado.de/tex-archive,DIFFERS,2026-12-19T13:35:13Z,32.22%,116973,1,"34 docs; 1 late; 34 minor","34 other documents or images differ; its server changes 34 web pages"
 http://mirror.physik-pool.tu-berlin.de/pub/CTAN,OK,2026-12-18T22:02:38Z,24.05%,87299,0,"1 minor","rsync does not work"
 https://au.mirrors.cicku.me/ctan,OK,2026-12-18T21:52:18Z,8.24%,29927,2,"14 late; 29 known; 1 minor","its server changes 1 web page (Cloudflare)"
 https://br.mirrors.cicku.me/ctan,OK,2026-12-18T22:01:15Z,8.43%,30628,2,"14 late; 31 minor","its server changes 31 web pages (Cloudflare)"
+https://ca.mirrors.cicku.me/ctan,OK,2026-12-19T13:54:52Z,24.58%,89236,2,"2 missing; 42 minor","2 hidden, PHP or obsolete files missing; its server changes 41 web pages (Cloudflare)"
 https://ctan.math.utah.edu/ctan/tex-archive,OK,2026-12-18T21:43:32Z,99.99%,362928,0,"11 minor","not fully checked: no answer over HTTP(S) (curl error 60)"
+https://ctan.space-pro.be/tex-archive,OK,2026-12-19T13:30:49Z,32.53%,118076,12,"1 script; 1 missing; 28 late; 1 minor","1 hidden, PHP or obsolete file missing"
 https://ctan.uib.no,OK,2026-12-18T22:01:16Z,21.69%,78754,3,"28 late; 1 minor","rsync does not work"
 https://ftp.agdsn.de/pub/mirrors/latex/dante,OK,2026-12-18T21:43:30Z,99.96%,362800,9,"138 late; 1 minor","wrong rsync path, use rsync://ftp.agdsn.de/ctan"
 https://in.mirrors.cicku.me/ctan,OK,2026-12-18T21:46:30Z,6.14%,22294,2,"7 late; 17 minor","its server changes 17 web pages (Cloudflare)"
 https://jp.mirrors.cicku.me/ctan,OK,2026-12-18T21:45:50Z,9.06%,32899,2,"16 late; 36 minor","its server changes 36 web pages (Cloudflare)"
 https://kr.mirrors.cicku.me/ctan,OK,2026-12-18T22:02:38Z,9.81%,35634,2,"18 late; 38 known; 2 minor","its server changes 2 web pages (Cloudflare)"
+https://mirror.accum.se/mirror/CTAN,OK,2026-12-19T13:40:46Z,42.59%,154598,1,"2 missing; 1 known; 2 minor","2 hidden, PHP or obsolete files missing"
 https://mirror.clientvps.com/CTAN,OK,2026-12-18T22:01:17Z,20.46%,74279,20,"60 late","rsync does not work"
 https://mirror.datacenter.by/pub/mirrors/CTAN,OK,2026-12-18T21:43:41Z,26.03%,94503,18,"383 late; 2 minor","its server changes 1 web page"
 https://mirror.easyname.at/ctan,OK,2026-12-18T23:46:13Z,26.07%,94622,23,"2 script; 65 late; 1 minor","rsync does not work"
 https://mirror.informatik.hs-fulda.de/tex-archive,OK,2026-12-18T21:42:02Z,99.92%,362661,19,"383 late","wrong rsync path, use rsync://mirror.informatik.hs-fulda.de/ctan"
 https://mirror.kris.fail/ctan,OK,2026-12-18T21:46:27Z,18.06%,65568,0,"2 minor","its server changes 2 web pages (Cloudflare)"
+https://mirror.lzu.edu.cn/CTAN,OK,2026-12-19T13:36:12Z,3.44%,12509,22,"6 missing; 18 late","6 hidden, PHP or obsolete files missing"
 https://mirror.truenetwork.ru/CTAN,OK,2026-12-18T21:42:19Z,99.99%,362929,3,"14 late","wrong rsync path, use rsync://mirror.truenetwork.ru/ctan"
+https://mirrors.aliyun.com/CTAN,OK,2026-12-19T13:34:41Z,7.11%,25808,18,"18 late; 34 minor","its server changes 34 web pages"
+https://mirrors.mit.edu/CTAN,OK,2026-12-19T13:54:52Z,17.15%,62254,12,"16 missing; 19 late","16 hidden, PHP or obsolete files missing"
 https://mirrors.qlu.edu.cn/CTAN,OK,2026-12-18T22:01:17Z,99.95%,362793,10,"137 late; 1 known; 7 minor","rsync does not work"
+https://mirrors.sjtug.sjtu.edu.cn/ctan,OK,2026-12-19T13:40:46Z,16.05%,58274,0,"15 missing; 1 minor","15 hidden, PHP or obsolete files missing"
 https://mirrors.up.pt/pub/CTAN,OK,2026-12-18T21:52:16Z,20.37%,73945,0,"1 minor","rsync does not work"
 https://sa.mirrors.cicku.me/ctan,OK,2026-12-18T22:00:24Z,8.82%,32035,2,"16 late; 36 minor","its server changes 36 web pages (Cloudflare)"
 https://sg.mirrors.cicku.me/ctan,OK,2026-12-18T21:45:50Z,8.50%,30876,2,"15 late; 31 minor","its server changes 31 web pages (Cloudflare)"
 https://tw.mirrors.cicku.me/ctan,OK,2026-12-18T21:46:32Z,9.30%,33760,2,"17 late; 36 known; 2 minor","its server changes 2 web pages (Cloudflare)"
+https://us.mirrors.cicku.me/ctan,OK,2026-12-19T13:35:14Z,28.26%,102596,2,"2 missing; 35 known; 1 minor","2 hidden, PHP or obsolete files missing"
 https://za.mirrors.cicku.me/ctan,OK,2026-12-18T22:29:33Z,5.91%,21471,2,"6 late; 13 known; 1 minor","its server changes 1 web page (Cloudflare)"
 http://ctan.yazd.ac.ir,OK,2026-12-18T23:18:31Z,2.06%,7503,1,,
 http://vesta.informatik.rwth-aachen.de/ftp/pub/mirror/ctan,OK,2026-12-18T23:48:08Z,30.89%,112130,0,"2 script; 1 minor",
@@ -115,6 +112,7 @@ https://mirror.koddos.net/CTAN,OK,2026-12-18T21:42:19Z,99.92%,362659,18,"383 lat
 https://mirror.koetsier.org/ctan,OK,2026-12-18T22:00:23Z,24.65%,89469,0,,
 https://mirror.kumi.systems/ctan,OK,2026-12-18T21:42:02Z,99.99%,362923,1,"9 late; 1 known; 6 minor",
 https://mirror.latigo.net/ctan,OK,2026-12-18T21:21:40Z,27.60%,100205,7,"134 late; 1 minor",
+https://mirror.lyrahosting.com/CTAN,OK,2026-12-19T13:34:40Z,99.90%,362598,23,"301 late; 7 link; 111 known; 2 minor",
 https://mirror.macomnet.net/pub/CTAN,OK,2026-12-18T21:52:17Z,20.83%,75614,0,"1 known; 1 minor",
 https://mirror.marwan.ma/ctan,OK,2026-12-18T21:42:20Z,99.96%,362819,3,"118 late; 2 minor",
 https://mirror.math.princeton.edu/pub/CTAN,OK,2026-12-18T21:52:57Z,27.55%,99993,0,"1 known; 1 minor",
@@ -143,8 +141,11 @@ https://mirrors.nwafu.edu.cn/ctan,OK,2026-12-18T22:29:32Z,11.23%,40774,2,"19 lat
 https://mirrors.nxthost.com/ctan,OK,2026-12-18T21:10:44Z,99.96%,362801,10,"138 late",
 https://mirrors.pku.edu.cn/ctan,OK,2026-12-18T21:52:19Z,12.52%,45457,4,"22 late",
 https://mirrors.rit.edu/CTAN,OK,2026-12-18T21:20:58Z,99.96%,362796,7,"132 late; 11 minor",
+https://mirrors.sukhala.in/ctan,OK,2026-12-19T13:33:12Z,14.60%,53003,15,"22 late",
 https://mirrors.sustech.edu.cn/CTAN,OK,2026-12-18T22:02:40Z,10.89%,39537,7,"18 late",
 https://mirrors.tuna.tsinghua.edu.cn/CTAN,OK,2026-12-18T21:12:28Z,27.73%,100656,2,"65 late; 1 known; 1 minor",
+https://mirrors.ucr.ac.cr/CTAN,OK,2026-12-19T13:33:14Z,34.06%,123618,14,"20 late",
+https://mirrors.ustc.edu.cn/CTAN,OK,2026-12-19T13:34:16Z,13.04%,47350,1,"1 minor",
 https://mirrors.xjtu.edu.cn/ctan,OK,2026-12-18T22:00:26Z,7.82%,28417,7,"10 late; 1 known",
 https://mirrors.zju.edu.cn/ctan,OK,2026-12-18T21:46:27Z,4.58%,16642,1,"1 known",
 https://mist.dsic.upv.es/tex-archive,OK,2026-12-18T21:42:03Z,9.29%,33740,0,,
@@ -159,5 +160,4 @@ https://tug.ctan.org,OK,2026-12-18T21:20:57Z,99.99%,362928,0,"11 minor",
 https://www.nic.funet.fi/pub/TeX/CTAN,OK,2026-12-18T22:29:32Z,21.17%,76848,14,"50 late; 1 known; 1 minor",
 rsync://rsync.mirrors.ustc.edu.cn/CTAN,OK,2026-12-19T11:13:21Z,5.61%,20370,1,,
 rsync://texlive.info/CTAN,OK,2026-12-18T22:01:15Z,99.92%,362659,18,"383 late; 2 minor",
-https://www.texlive.info/CTAN,BLOCKED,2026-12-19T10:12:47Z,0.00%,0,,,"not fully checked: it answers this checker with a web page, such as a bot check"
-https://mirrors.mit.edu/CTAN,DOWN,2026-12-19T10:11:25Z,16.54%,60055,,"16 missing","not fully checked: no answer over HTTP(S) (curl error 28); rsync does not work; 14 files missing; 2 obsolete files missing"
+https://www.texlive.info/CTAN,BLOCKED,2026-12-19T14:14:50Z,0.00%,0,,,"not fully checked: it answers this checker with a web page, such as a bot check"
