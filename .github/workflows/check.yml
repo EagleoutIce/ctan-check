@@ -133,7 +133,11 @@ jobs:
           path: parts
       - name: Merge
         run: |
-          ls -d parts/part-* >/dev/null || exit 0
+          # A single part, as with named mirrors, is unpacked without a directory of its own.
+          if [[ -f parts/ctan-check.log ]]; then
+            mv parts part-1 && mkdir parts && mv part-1 parts/
+          fi
+          ls -d parts/part-* >/dev/null || { echo "::warning::there are no parts to merge"; exit 0; }
           cat parts/part-*/ctan-check.log >ctan-check.log
           ./ctan-check -m parts/part-* || echo "::warning::the parts could not be merged"
       # Some servers do not answer one machine, but do answer another.
