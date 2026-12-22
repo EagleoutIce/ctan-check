@@ -1,0 +1,163 @@
+mirror,status,checked,verified,hashed,hours_behind,differences,warning
+https://ctan.gonzaleztroyano.es,DAMAGED,2026-12-21T12:35:38Z,21.60%,78447,9,"25 damaged; 35 late","25 damaged files"
+https://mirrors.ucr.ac.cr/CTAN,DAMAGED,2026-12-22T14:25:12Z,37.61%,136651,15,"14 damaged; 88 late; 1 known; 2 minor","not fully checked: 158 of 1287 web requests failed (page); 14 damaged files"
+http://ctan.mirrors.hoobly.com,OUTDATED,2026-12-21T11:13:23Z,42.75%,155221,300,"476 late","300 hours behind"
+https://ctan.crest.fr/tex-archive,OUTDATED,2026-12-21T11:17:18Z,24.40%,88590,418,"6021 missing; 2497 old; 1149 late; 2 minor","6006 files missing; 15 hidden, PHP or obsolete files missing; 2497 old files; 418 hours behind; its timestamp looks wrong, half of the old files changed over 305 days ago"
+https://latex.us,OUTDATED,2026-12-21T11:02:02Z,23.35%,84778,24,"13 late","24 hours behind"
+https://mirrors.cloud.tencent.com/CTAN,MISSING,2026-12-21T11:36:18Z,2.96%,10780,18,"2 missing; 19 late","2 files missing"
+https://mirrors.ibiblio.org/pub/mirrors/CTAN,MISSING,2026-12-21T11:17:17Z,13.23%,48052,3,"2658 missing","1 file missing; 2657 hidden, PHP or obsolete files missing"
+https://muug.ca/mirror/ctan,MISSING,2026-12-21T11:17:17Z,99.99%,363059,0,"2 missing","2 files missing"
+http://mirror.physik-pool.tu-berlin.de/pub/CTAN,OK,2026-12-20T10:01:02Z,25.79%,93632,0,,"rsync does not work"
+https://br.mirrors.cicku.me/ctan,OK,2026-12-20T10:16:37Z,9.96%,36162,3,"39 minor","its server changes 38 web pages (Cloudflare)"
+https://ca.mirrors.cicku.me/ctan,OK,2026-12-21T11:33:52Z,25.79%,93653,0,"2 missing; 36 minor","2 hidden, PHP or obsolete files missing; its server changes 34 web pages (Cloudflare)"
+https://ctan.math.utah.edu/ctan/tex-archive,OK,2026-12-20T10:33:57Z,99.99%,362946,1,"12 late; 11 minor","not fully checked: no answer over HTTP(S) (curl error 60)"
+https://ctan.space-pro.be/tex-archive,OK,2026-12-21T11:17:17Z,33.21%,120576,10,"2 script; 1 missing; 34 late; 2 minor","1 hidden, PHP or obsolete file missing"
+https://ctan.uib.no,OK,2026-12-20T10:05:46Z,23.41%,84974,16,"13 late","rsync does not work"
+https://ftp.agdsn.de/pub/mirrors/latex/dante,OK,2026-12-20T10:17:32Z,99.98%,362901,10,"119 late; 1 minor","wrong rsync path, use rsync://ftp.agdsn.de/ctan"
+https://ftp.cc.uoc.gr/mirrors/CTAN,OK,2026-12-20T10:05:45Z,16.93%,61473,1,"45 minor","its server changes 45 web pages"
+https://in.mirrors.cicku.me/ctan,OK,2026-12-20T10:21:34Z,8.37%,30398,3,"33 minor","its server changes 32 web pages (Cloudflare)"
+https://jp.mirrors.cicku.me/ctan,OK,2026-12-20T10:22:10Z,11.12%,40392,3,"45 minor","its server changes 44 web pages (Cloudflare)"
+https://mirror.accum.se/mirror/CTAN,OK,2026-12-21T11:35:25Z,43.20%,156846,2,"2 missing; 1 known; 2 minor","2 hidden, PHP or obsolete files missing"
+https://mirror.clientvps.com/CTAN,OK,2026-12-20T10:05:46Z,22.19%,80555,9,"13 late","rsync does not work"
+https://mirror.dogado.de/tex-archive,OK,2026-12-20T10:22:10Z,34.54%,125395,4,"2 late; 41 minor","its server changes 40 web pages"
+https://mirror.easyname.at/ctan,OK,2026-12-20T10:20:12Z,27.68%,100486,10,"14 late","rsync does not work"
+https://mirror.informatik.hs-fulda.de/tex-archive,OK,2026-12-20T09:52:03Z,99.98%,362905,8,"116 late","wrong rsync path, use rsync://mirror.informatik.hs-fulda.de/ctan"
+https://mirror.kris.fail/ctan,OK,2026-12-20T10:12:01Z,19.88%,72184,0,"11 minor","its server changes 11 web pages (Cloudflare)"
+https://mirror.lzu.edu.cn/CTAN,OK,2026-12-21T11:16:55Z,3.44%,12525,19,"6 missing; 17 late","6 hidden, PHP or obsolete files missing"
+https://mirror.truenetwork.ru/CTAN,OK,2026-12-20T09:54:05Z,99.99%,362964,0,"8 late","wrong rsync path, use rsync://mirror.truenetwork.ru/ctan"
+https://mirrors.aliyun.com/CTAN,OK,2026-12-21T11:36:09Z,7.80%,28338,16,"20 late; 35 minor","its server changes 35 web pages"
+https://mirrors.mit.edu/CTAN,OK,2026-12-21T11:33:52Z,18.86%,68501,10,"16 missing; 29 late","16 hidden, PHP or obsolete files missing"
+https://mirrors.sjtug.sjtu.edu.cn/ctan,OK,2026-12-21T11:35:24Z,17.03%,61846,1,"15 missing; 1 late; 1 known; 1 minor","15 hidden, PHP or obsolete files missing"
+https://mirrors.sukhala.in/ctan,OK,2026-12-21T11:31:19Z,15.58%,56582,13,"28 late; 1 minor","its server changes 1 web page"
+https://mirrors.up.pt/pub/CTAN,OK,2026-12-20T10:48:38Z,22.30%,80957,0,"1 minor","rsync does not work"
+https://sa.mirrors.cicku.me/ctan,OK,2026-12-20T10:12:15Z,10.32%,37465,3,"39 minor","its server changes 38 web pages (Cloudflare)"
+https://sg.mirrors.cicku.me/ctan,OK,2026-12-20T10:22:10Z,10.03%,36413,3,"43 minor","its server changes 42 web pages (Cloudflare)"
+https://us.mirrors.cicku.me/ctan,OK,2026-12-21T11:34:32Z,31.59%,114698,4,"2 missing; 45 known; 2 minor","2 hidden, PHP or obsolete files missing"
+http://ctan.yazd.ac.ir,OK,2026-12-20T10:26:41Z,2.76%,10042,0,,
+http://vesta.informatik.rwth-aachen.de/ftp/pub/mirror/ctan,OK,2026-12-20T10:01:02Z,32.45%,117795,3,"1 minor",
+https://2.mirrors.in.sahilister.net/ctan,OK,2026-12-20T10:20:14Z,15.49%,56239,1,,
+https://3.mirrors.in.sahilister.net/ctan,OK,2026-12-20T10:52:51Z,11.46%,41612,1,,
+https://au.mirrors.cicku.me/ctan,OK,2026-12-20T10:33:58Z,9.85%,35776,3,"39 known; 1 minor",
+https://ch.mirrors.cicku.me/ctan,OK,2026-12-20T10:12:00Z,13.14%,47708,5,"1 minor",
+https://ctan.ceremade.dauphine.fr,OK,2026-12-20T10:02:27Z,17.18%,62394,0,,
+https://ctan.dcc.uchile.cl,OK,2026-12-20T10:30:34Z,9.34%,33917,0,"1 minor",
+https://ctan.ebinger.cc/tex-archive,OK,2026-12-20T10:01:46Z,26.53%,96321,6,"12 late",
+https://ctan.fisiquimicamente.com,OK,2026-12-20T10:17:34Z,27.36%,99314,0,,
+https://ctan.gust.org.pl/tex-archive,OK,2026-12-20T10:12:15Z,12.45%,45207,8,"13 late; 1 minor",
+https://ctan.javinator9889.com,OK,2026-12-20T10:12:00Z,18.36%,66675,1,,
+https://ctan.joethei.xyz,OK,2026-12-20T10:22:09Z,18.89%,68589,0,,
+https://ctan.katoptra.org,OK,2026-12-20T10:13:52Z,15.95%,57925,1,,
+https://ctan.kcvw.net,OK,2026-12-20T10:30:33Z,2.63%,9568,0,,
+https://ctan.math.illinois.edu,OK,2026-12-20T10:01:46Z,29.06%,105502,8,"15 late; 1 minor",
+https://ctan.math.washington.edu/tex-archive,OK,2026-12-20T10:05:45Z,29.33%,106493,3,,
+https://ctan.mc1.root.project-creative.net,OK,2026-12-20T10:12:14Z,26.08%,94684,1,,
+https://ctan.mines-albi.fr,OK,2026-12-20T11:19:39Z,20.10%,72976,0,,
+https://ctan.mirror.garr.it/mirrors/ctan,OK,2026-12-20T10:02:27Z,21.60%,78405,1,,
+https://ctan.mirror.globo.tech,OK,2026-12-20T09:50:26Z,28.96%,105150,0,,
+https://ctan.mirror.norbert-ruehl.de,OK,2026-12-20T09:54:58Z,99.99%,362959,1,"8 late; 2 minor",
+https://ctan.mirror.rafal.ca,OK,2026-12-20T09:51:11Z,99.99%,362950,1,"12 late; 1 known; 6 minor",
+https://ctan.mirror.twds.com.tw/tex-archive,OK,2026-12-20T10:33:56Z,22.35%,81145,4,,
+https://ctan.net,OK,2026-12-20T10:12:13Z,24.98%,90672,6,,
+https://ctan.project-creative.net,OK,2026-12-20T09:56:54Z,26.68%,96850,1,,
+https://ctan.qno.de,OK,2026-12-20T10:02:27Z,26.73%,97038,1,,
+https://ctan.sw-servers.net,OK,2026-12-20T10:20:12Z,26.51%,96257,1,,
+https://ctan.tetaneutral.net,OK,2026-12-20T09:51:12Z,29.39%,106707,0,"4 late",
+https://ctan.tikz.jp,OK,2026-12-20T10:33:56Z,24.65%,89475,0,,
+https://ctan.um.ac.ir,OK,2026-12-20T10:22:33Z,6.76%,24562,9,"8 late",
+https://ctan.uni-eszterhazy.hu/tex-archive,OK,2026-12-20T09:45:53Z,24.08%,87419,1,,
+https://de.mirrors.cicku.me/ctan,OK,2026-12-20T10:01:03Z,13.77%,49998,0,"1 minor",
+https://distrib-coffee.ipsl.jussieu.fr/pub/mirrors/ctan,OK,2026-12-20T09:54:59Z,99.99%,362954,1,"13 late; 2 minor",
+https://fosszone.csd.auth.gr/CTAN,OK,2026-12-20T10:01:48Z,23.25%,84406,0,,
+https://ftp.cvut.cz/CTAN,OK,2026-12-20T10:12:14Z,22.53%,81805,1,,
+https://ftp.eq.uc.pt/software/TeX,OK,2026-12-20T09:45:53Z,12.90%,46843,1,"1 known; 1 minor",
+https://ftp.fagskolen.gjovik.no/pub/tex-archive,OK,2026-12-20T09:52:02Z,99.99%,362954,1,"12 late; 3 minor",
+https://ftp.fau.de/ctan,OK,2026-12-20T09:50:25Z,28.66%,104056,0,"4 late; 1 known; 1 minor",
+https://ftp.fi.muni.cz/pub/tex/CTAN,OK,2026-12-20T09:54:58Z,99.99%,362954,1,"8 late; 1 known; 6 minor",
+https://ftp.gwdg.de/pub/ctan,OK,2026-12-20T10:01:47Z,25.32%,91908,1,"1 minor",
+https://ftp.jaist.ac.jp/pub/CTAN,OK,2026-12-20T10:17:33Z,26.11%,94781,4,"18 late; 1 minor",
+https://ftp.kaist.ac.kr/ctan,OK,2026-12-20T09:54:05Z,99.96%,362850,19,"169 late; 2 minor",
+https://ftp.mpi-inf.mpg.de/pub/tex/mirror/ftp.dante.de/pub/tex,OK,2026-12-20T10:12:14Z,22.60%,82061,12,"13 late; 1 minor",
+https://ftp.rrze.uni-erlangen.de/ctan,OK,2026-12-20T09:56:54Z,26.22%,95199,0,"1 known; 1 minor",
+https://ftp.rrzn.uni-hannover.de/pub/mirror/tex-archive,OK,2026-12-20T10:02:26Z,23.73%,86139,6,"15 late; 1 minor",
+https://ftp.snt.utwente.nl/pub/software/tex,OK,2026-12-20T10:01:01Z,26.21%,95169,19,"13 late; 1 known; 1 minor",
+https://ftp.tu-chemnitz.de/pub/tex,OK,2026-12-20T10:20:13Z,17.25%,62638,4,"1 minor",
+https://ftp.uni-sofia.bg/CTAN,OK,2026-12-20T10:01:47Z,23.43%,85048,0,,
+https://ftp.yz.yamagata-u.ac.jp/pub/CTAN,OK,2026-12-20T10:33:57Z,11.67%,42394,0,,
+https://ftpmirror1.infania.net/mirror/CTAN,OK,2026-12-20T10:32:15Z,99.98%,362903,9,"116 late; 2 minor",
+https://gb.mirrors.cicku.me/ctan,OK,2026-12-20T10:31:51Z,13.38%,48589,0,"1 minor",
+https://kr.mirrors.cicku.me/ctan,OK,2026-12-20T10:13:52Z,11.45%,41562,3,"39 known; 1 minor",
+https://markov.htwsaar.de/tex-archive,OK,2026-12-20T10:01:47Z,25.16%,91349,9,"13 late",
+https://mirror-hk.koddos.net/CTAN,OK,2026-12-20T10:17:32Z,99.97%,362889,14,"130 late; 2 minor",
+https://mirror.5i.fi/tex-archive,OK,2026-12-20T09:54:06Z,29.27%,106267,7,"116 late",
+https://mirror.aarnet.edu.au/pub/CTAN,OK,2026-12-20T09:46:01Z,28.66%,104055,1,"8 late",
+https://mirror.alastyr.com/tex-archive,OK,2026-12-20T09:52:02Z,28.68%,104102,1,"12 late",
+https://mirror.apps.cam.ac.uk/pub/tex-archive,OK,2026-12-20T10:01:03Z,3.51%,12746,11,"12 late",
+https://mirror.aria-on-the-planet.es/CTAN,OK,2026-12-20T09:54:58Z,99.99%,362956,2,"14 late",
+https://mirror.bahnhof.net/pub/ctan,OK,2026-12-20T09:51:13Z,29.31%,106411,7,"116 late",
+https://mirror.clarkson.edu/ctan,OK,2026-12-20T10:33:54Z,28.34%,102871,10,"12 late; 1 minor",
+https://mirror.csclub.uwaterloo.ca/CTAN,OK,2026-12-20T09:46:01Z,29.29%,106320,5,"14 late; 1 known",
+https://mirror.datacenter.by/pub/mirrors/CTAN,OK,2026-12-20T09:45:52Z,27.58%,100110,7,"116 late; 1 minor",
+https://mirror.download.org/ctan,OK,2026-12-20T09:50:26Z,29.28%,106283,0,"4 late; 1 known; 2 minor",
+https://mirror.foobar.to/CTAN,OK,2026-12-20T09:51:13Z,21.69%,78750,7,"13 late",
+https://mirror.freedif.org/CTAN,OK,2026-12-20T10:17:32Z,99.99%,362952,1,"17 late",
+https://mirror.funkfreundelandshut.de/latex,OK,2026-12-20T10:32:16Z,17.08%,62026,1,,
+https://mirror.hiesoft.net/ctan,OK,2026-12-20T10:12:13Z,29.28%,106284,4,,
+https://mirror.ibcp.fr/pub/CTAN,OK,2026-12-20T09:56:54Z,26.08%,94668,1,,
+https://mirror.init7.net/ctan,OK,2026-12-20T09:50:25Z,99.99%,362955,1,"12 late; 2 minor",
+https://mirror.ixirhost.com/CTAN,OK,2026-12-20T10:20:13Z,20.77%,75424,4,,
+https://mirror.kakao.com/CTAN,OK,2026-12-20T10:18:32Z,15.05%,54628,22,"12 late",
+https://mirror.kku.ac.th/CTAN,OK,2026-12-20T10:17:33Z,99.97%,362875,17,"135 late; 11 minor",
+https://mirror.koddos.net/CTAN,OK,2026-12-20T09:54:04Z,99.98%,362903,7,"116 late; 2 minor",
+https://mirror.koetsier.org/ctan,OK,2026-12-20T09:46:02Z,26.01%,94418,1,,
+https://mirror.kumi.systems/ctan,OK,2026-12-20T09:52:03Z,99.99%,362945,2,"18 late; 1 known; 6 minor",
+https://mirror.latigo.net/ctan,OK,2026-12-20T09:50:25Z,29.51%,107116,9,"118 late",
+https://mirror.lyrahosting.com/CTAN,OK,2026-12-21T11:02:02Z,99.81%,362401,21,"696 late; 7 link; 111 known; 2 minor",
+https://mirror.macomnet.net/pub/CTAN,OK,2026-12-20T10:33:56Z,22.07%,80108,0,,
+https://mirror.marwan.ma/ctan,OK,2026-12-20T09:54:04Z,99.99%,362962,0,"4 late; 2 minor",
+https://mirror.math.princeton.edu/pub/CTAN,OK,2026-12-20T09:46:02Z,28.74%,104324,0,"1 known",
+https://mirror.niser.ac.in/ctan,OK,2026-12-20T10:12:00Z,14.43%,52389,0,,
+https://mirror.ox.ac.uk/sites/ctan.org,OK,2026-12-20T09:52:04Z,20.52%,74507,5,"1 known; 1 minor",
+https://mirror.physik.tu-berlin.de/pub/CTAN,OK,2026-12-20T09:54:59Z,25.33%,91962,0,,
+https://mirror.quantum5.ca/CTAN,OK,2026-12-20T09:51:11Z,99.99%,362957,1,"12 late",
+https://mirror.rabisu.com/mirrors/CTAN,OK,2026-12-20T10:17:33Z,99.97%,362878,15,"135 late; 1 known; 7 minor",
+https://mirror.ufs.ac.za/ctan,OK,2026-12-20T09:46:01Z,29.07%,105531,1,"8 late; 1 known; 1 minor",
+https://mirror.unpad.ac.id/ctan,OK,2026-12-20T10:21:34Z,15.82%,57441,0,"1 minor",
+https://mirror.xcobean.co.ke/ctan,OK,2026-12-20T09:52:03Z,28.67%,104094,0,"4 late",
+https://mirror.xjj.sh/ctan,OK,2026-12-20T10:01:02Z,22.94%,83290,0,,
+https://mirrors.bfsu.edu.cn/CTAN,OK,2026-12-20T09:51:13Z,29.33%,106460,3,"18 late; 1 known; 1 minor",
+https://mirrors.dotsrc.org/ctan,OK,2026-12-20T10:28:46Z,11.36%,41267,0,"8 late",
+https://mirrors.hit.edu.cn/CTAN,OK,2026-12-20T10:22:34Z,12.67%,46024,0,,
+https://mirrors.huaweicloud.com/repository/toolkit/CTAN,OK,2026-12-20T10:21:35Z,12.16%,44170,5,,
+https://mirrors.hust.edu.cn/CTAN,OK,2026-12-20T10:26:41Z,10.16%,36908,1,"1 minor",
+https://mirrors.in2.sahilister.net/ctan,OK,2026-12-20T10:54:33Z,15.49%,56228,1,,
+https://mirrors.in3.sahilister.net/ctan,OK,2026-12-20T10:18:33Z,11.67%,42389,1,,
+https://mirrors.ircam.fr/pub/CTAN,OK,2026-12-20T10:33:55Z,25.59%,92900,10,"14 late",
+https://mirrors.jlu.edu.cn/CTAN,OK,2026-12-20T09:54:06Z,29.51%,107114,8,"116 late; 1 known; 1 minor",
+https://mirrors.neterra.net/CTAN,OK,2026-12-20T09:45:52Z,99.98%,362905,9,"116 late",
+https://mirrors.netix.net/CTAN,OK,2026-12-20T09:52:02Z,99.98%,362905,9,"116 late",
+https://mirrors.nju.edu.cn/CTAN,OK,2026-12-20T09:50:26Z,20.37%,73946,9,"116 late; 1 minor",
+https://mirrors.nwafu.edu.cn/ctan,OK,2026-12-20T10:30:33Z,13.21%,47955,3,"1 known; 1 minor",
+https://mirrors.nxthost.com/ctan,OK,2026-12-20T09:51:12Z,99.98%,362902,11,"119 late",
+https://mirrors.pku.edu.cn/ctan,OK,2026-12-20T10:33:57Z,13.99%,50789,16,"12 late",
+https://mirrors.qlu.edu.cn/CTAN,OK,2026-12-20T09:54:05Z,99.97%,362894,11,"119 late; 1 known; 7 minor",
+https://mirrors.rit.edu/CTAN,OK,2026-12-20T09:46:00Z,99.99%,362950,1,"8 late; 11 minor",
+https://mirrors.sustech.edu.cn/CTAN,OK,2026-12-20T10:13:53Z,12.40%,45029,8,"12 late",
+https://mirrors.tuna.tsinghua.edu.cn/CTAN,OK,2026-12-20T09:54:59Z,28.85%,104749,3,"14 late; 1 known; 1 minor",
+https://mirrors.ustc.edu.cn/CTAN,OK,2026-12-21T11:35:21Z,13.83%,50247,0,"1 minor",
+https://mirrors.xjtu.edu.cn/ctan,OK,2026-12-20T10:22:33Z,9.76%,35436,5,"1 minor",
+https://mirrors.zju.edu.cn/ctan,OK,2026-12-20T10:21:35Z,4.67%,16966,1,,
+https://mist.dsic.upv.es/tex-archive,OK,2026-12-20T10:22:09Z,11.36%,41264,0,,
+https://nl.mirrors.cicku.me/ctan,OK,2026-12-20T10:18:33Z,13.75%,49939,0,"1 minor",
+https://polish-mirror.evolution-host.com/ctan,OK,2026-12-20T10:33:55Z,20.59%,74764,22,"12 late",
+https://satztexnik.com/tex-archive,OK,2026-12-20T09:56:55Z,25.92%,94104,1,,
+https://softlibre.unizar.es/tex-archive,OK,2026-12-20T10:13:52Z,14.94%,54255,0,,
+https://sunsite.icm.edu.pl/pub/CTAN,OK,2026-12-20T10:30:33Z,3.87%,14082,4,,
+https://tex.nic.cz,OK,2026-12-20T09:51:12Z,28.67%,104068,0,"4 late",
+https://tex.org.uk,OK,2026-12-20T10:33:55Z,28.59%,103786,4,,
+https://tug.ctan.org,OK,2026-12-20T09:46:00Z,99.99%,362950,1,"8 late; 11 minor",
+https://tw.mirrors.cicku.me/ctan,OK,2026-12-20T10:21:34Z,11.35%,41211,3,"33 known; 1 minor",
+https://www.nic.funet.fi/pub/TeX/CTAN,OK,2026-12-20T10:20:13Z,23.09%,83838,4,"1 known; 1 minor",
+https://za.mirrors.cicku.me/ctan,OK,2026-12-20T10:30:34Z,7.40%,26864,3,"32 known",
+rsync://rsync.mirrors.ustc.edu.cn/CTAN,OK,2026-12-21T12:35:38Z,6.77%,24608,0,"1 minor",
+rsync://texlive.info/CTAN,OK,2026-12-20T10:28:46Z,99.98%,362906,7,"113 late; 2 minor",
+https://www.texlive.info/CTAN,BLOCKED,2026-12-21T13:01:55Z,0.00%,0,,,"not fully checked: it answers this checker with a web page, such as a bot check"
