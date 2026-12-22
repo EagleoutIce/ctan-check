@@ -610,10 +610,10 @@ settle('binary/c');
 system 'cp', '-a', "$www/binary", "$www/$_" for qw(blocks patched swapped code header lonely);
 spew("$_/c/run.dll", substr($program, 0, 4096) . substr("\\section{Other file}\n" x 200, 0, 1904), 30 * $day)
     for qw(blocks lonely);
-spew('header/c/run.dll', "#!/bin/sh\nevil\nexit\n" . '#' x 4076 . substr($program, 4096), 30 * $day);
+spew('header/c/run.dll',  "#!/bin/sh\nevil\nexit\n" . '#' x 4076 . substr($program, 4096), 30 * $day);
 spew('patched/c/run.dll', substr($program, 0, 3000) . 'x' x 40 . substr($program, 3040), 30 * $day);
-spew('swapped/c/run.dll', substr("\\section{Other file}\n" x 300, 0, 6000), 30 * $day);
-spew('code/c/run.dll', substr($program, 0, 4096) . substr($program, 100, 1904), 30 * $day);
+spew('swapped/c/run.dll', substr("\\section{Other file}\n" x 300, 0, 6000),              30 * $day);
+spew('code/c/run.dll',    substr($program, 0, 4096) . substr($program, 100, 1904),       30 * $day);
 
 # A disk also breaks other files.
 spew("blocks/c/font$_.vf", "\0" x 6000, 30 * $day) for 1, 2;
@@ -631,7 +631,8 @@ settle(map { "$_/c" } qw(blocks patched swapped code header lonely));
         'blocks of other files are damage';
     my ($dll) = grep { $_->{path} eq 'c/run.dll' } @{ read_csv('blocks') };
     like $dll->{"$rsync/blocks"}, qr/^damaged blocks of other files/, 'damage is named';
-    like $dll->{"$rsync/lonely"}, qr/^bad looks damaged, but hardly any other file/, 'one broken program is not';
+    like $dll->{"$rsync/lonely"}, qr/^bad looks damaged, but hardly any other file/,
+        'one broken program is not';
 }
 
 # Without rsync, directory listings show which files have another size: these are downloaded first.
@@ -882,7 +883,8 @@ print {$gz} join '', map { chr(($_ * 7) % 251) } 1 .. 4096;
 close $gz or die $!;
 utime((stat "$www/master/c/pack.gz")[8, 9], "$www/block/c/pack.gz");
 settle('block/c');
-is_deeply [check('block', "$rsync/block")], [0, { block => 'DAMAGED 1 damaged' }], 'archive with another block';
+is_deeply [check('block', "$rsync/block")], [0, { block => 'DAMAGED 1 damaged' }],
+    'archive with another block';
 my ($pack) = grep { $_->{path} eq 'c/pack.gz' } @{ read_csv('block') };
 like $pack->{"$rsync/block"}, qr/^damaged fails its own check as a block of 4 KiB is overwritten, /,
     'the block is named';
@@ -895,7 +897,7 @@ my $noise = join '', map { chr(($_ * 7) % 251) } 1 .. 9000;
     system 'cp', '-a', "$www/master", "$www/$_" for qw(plain control member checksum patch);
     for (qw(plain control member checksum patch)) {
         spew("$_/c/x.sty", "\\def\\a{1}\n" x 9, 30 * $day);
-        spew("$_/c/x.vf",  $noise,             30 * $day);
+        spew("$_/c/x.vf",  $noise,              30 * $day);
         zipped("$_/c/x.zip", %member);
         gzip \("\\def\\a{1}\n" x 9) => "$www/$_/c/y.gz" or die;
     }
@@ -915,6 +917,7 @@ my $noise = join '', map { chr(($_ * 7) % 251) } 1 .. 9000;
     substr($patched, 5000 + 3 * $_, 1) ^= chr 1 << $_ % 8 for 1 .. 900;
     substr($patched, 1000, 40) = join '', map { chr(255 - ord) } split //, substr $patched, 1000, 40;
     spew('patch/c/x.vf', $patched, 30 * $day);
+
     for my $name (qw(plain control member checksum patch)) {
         utime $now - 30 * $day, $now - 30 * $day, map { "$www/$name/c/$_" } qw(x.zip y.gz);
         settle("$name/c");

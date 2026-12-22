@@ -88,12 +88,12 @@ my $page = slurp('site/mirror/bad.example_ctan.html');
 like $page, qr/SECURITY.*<b>a\.sty<\/b>.*could be an attack.*>other content</s, 'reason of a modified file';
 like $page, qr/check.*<span class="same">c\/<\/span><b>b<\/b>\.zip.*>broken: fails its own check</s,
     'reason of a damaged file';
-like $page,   qr/>only dates</, 'reason of a harmless difference';
+like $page, qr/>only dates</, 'reason of a harmless difference';
 like slurp('site/diff/bad.example_ctan_c_f.dll.txt'), qr/One whole block of 4 KiB holds.*--checksum/s,
     'blocks of other files are explained';
 unlike slurp('site/diff/bad.example_ctan_c_h.dll.txt'), qr/failing disk/, 'an attack is not called damage';
-unlike slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/whole block/, 'other changes are no blocks';
-like $page, qr/<b>pkg<\/b>\/doc\/x\.tex/, 'package of a file';
+unlike slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/whole block/,  'other changes are no blocks';
+like $page,                                             qr/<b>pkg<\/b>\/doc\/x\.tex/, 'package of a file';
 like $page, qr/<span class="same">size=10<\/span> time=2026\/01\/01 00:00:00 md5=abc</,
     'what is the same is gray';
 like slurp('site/diff/bad.example_ctan_c_a.sty.txt'), qr/^-\\def\\a\{1\}\n\+\\def\\a\{2\}$/m, 'diff of text';

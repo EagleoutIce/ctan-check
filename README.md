@@ -58,7 +58,7 @@ was stopped.
   each time, also if they were fine before. From the others up to 200 MB of them are downloaded again.
   Files larger than `-s` are only checked on mirrors that hash.
 - A server that does not answer over HTTP(S) is asked again after 1, 5 and 15 minutes, one whose rsync fails after
-  1 and 5. Downloads that got no answer are tried once more. The daily check then asks mirrors that are still
+  1 and 5. Downloads that got no answer are tried once more. The scheduled check then asks mirrors that are still
   DOWN or BLOCKED from another machine.
 - The hours behind are from the `timestamp` file of the mirror. A warning tells when at least 20 old files changed
   on the master long before that, as some mirrors copy the timestamp but not all files.
@@ -126,9 +126,9 @@ a file that TeX reads or that runs code, `check` for other findings.
 
 Results are reused for 5 days (`-d`) and saved while running.
 
-The latest results of the daily check are at
+The latest results of the check, which runs every three days, are at
 <https://eagleoutice.github.io/ctan-check/>, with a page per mirror that explains each finding and
-links a diff. Only security findings (MODIFIED) make the daily check fail; a part that fails or is
+links a diff. Only security findings (MODIFIED) make that check fail; a part that fails or is
 stopped gives a warning. Eight machines check an eighth of the mirrors each (`CTAN_PART`), and `ctan-check -m`
 puts their results together. Mirrors that were OK in the last 30 hours are skipped (`-r`). `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
 the findings to `history/`.

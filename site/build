@@ -203,7 +203,7 @@ sub slurp {
 sub bytes {
     my ($a, $b) = map { slurp($_) } @_[0, 1];
     my $is_damaged = $_[2];
-    my $xor = ($a ^ $b) =~ s/[^\0]/\x01/gr;
+    my $xor        = ($a ^ $b) =~ s/[^\0]/\x01/gr;
     my @ranges;
     while ($xor =~ /\x01[\x01\0]{0,63}(?=\x01)|\x01/g) {
         if (@ranges && $-[0] <= $ranges[-1][0] + $ranges[-1][1]) { $ranges[-1][1] = $+[0] - $ranges[-1][0] }
@@ -258,7 +258,7 @@ sub overwritten {
     return 0 if length $ours != length $theirs;
     my ($found, $same) = (0, 0);
     for (my $at = 0; $at < length $ours; $at += 4096) {
-        my $xor = substr($ours, $at, 4096) ^ substr($theirs, $at, 4096);
+        my $xor   = substr($ours, $at, 4096) ^ substr($theirs, $at, 4096);
         my $count = $xor =~ tr/\0//c;
         if (!$count) { $same++; next }
         return 0 if $count < length($xor) * 0.9;
@@ -371,9 +371,9 @@ for my $m (@list) {
         my ($problem, $path, $size, $time, $md5, $code, $detail) = @{ $_[0] };
         my ($kind) = $detail =~ /^(.*), (?:size|time|md5)=/;
         my ($why, $full) = @{ $reason{$code} };
-        $why  .= ($code eq 'minor' ? ' ' : ': ') . $kind if $kind && $code ne 'script';
+        $why .= ($code eq 'minor' ? ' ' : ': ') . $kind if $kind && $code ne 'script';
         $why =~ s/^only only /only /;
-        $full .= ". $critical"                           if $problem eq 'SECURITY';
+        $full .= ". $critical" if $problem eq 'SECURITY';
         my $ours   = "size=$size time=$time" . ($md5 && " md5=$md5");
         my $theirs = $detail =~ s/^.*, (?=(size|time|md5)=)//r;
         my $diff   = diff($name, $path, $code);

@@ -8,7 +8,8 @@ on:
   pull_request:
     paths-ignore: ['history/**']
   schedule:
-    - cron: '17 3 * * *'
+    # Every third day, counted anew each month.
+    - cron: '17 3 */3 * *'
   workflow_dispatch:
     inputs:
       mirrors:

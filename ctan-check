@@ -57,7 +57,7 @@ my $AGENT = $AGENTS[0];
 
 $ENV{LC_ALL}              = 'C';
 $ENV{TZ}                  = 'UTC';
-$ENV{RSYNC_CHECKSUM_LIST} = 'md5';               # the only one that all versions have
+$ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 
 # Findings that need a look, the others are harmless.
 my %PROBLEM = (
@@ -317,8 +317,11 @@ sub web_files {
     my $lanes = @files > 2 && ($rate // 0) >= 2 ? 2 : 1;
     my @open  = map {
         my $lane = $_;
-        web_lane($url, $to, $lane, $lanes > 1 ? int($rate / 2) . $per : $RATE,
-            @files[grep { $_ % $lanes == $lane } 0 .. $#files]);
+        web_lane(
+            $url, $to, $lane,
+            $lanes > 1 ? int($rate / 2) . $per : $RATE,
+            @files[grep { $_ % $lanes == $lane } 0 .. $#files]
+        );
     } 0 .. $lanes - 1;
     return map {
         my $fh = $_;
@@ -643,10 +646,11 @@ sub choose {
         # Core packages first, then programs in up to half of the download, and some archives,
         # as people download them.
         @files = grep { hashable($_) } @files;
+
         # They get up to half of the bytes, as the many small files would else have to wait for days.
         my ($core, $left) = ($BYTES / 4, $BYTES / 2);
-        my @vital    = vital($m);
-        my @core     = grep { is_core($_) && ($core -= $master{$_}[0]) >= 0 } @files;
+        my @vital = vital($m);
+        my @core  = grep { is_core($_) && ($core -= $master{$_}[0]) >= 0 } @files;
         $left -= sum0 map { $master{$_}[0] } @core;
         my @screened = $m->{web} eq '-'
             || $m->{listed} ? () : screen($m, @vital, (shuffle grep { is_risky($_) } @files), @files);
@@ -1511,7 +1515,7 @@ sub overwritten {
     return 0 if length $ours != length $theirs;
     my ($found, $same) = (0, 0);
     for (my $at = 0; $at < length $ours; $at += 4096) {
-        my $xor = substr($ours, $at, 4096) ^ substr($theirs, $at, 4096);
+        my $xor   = substr($ours, $at, 4096) ^ substr($theirs, $at, 4096);
         my $count = $xor =~ tr/\0//c;
         if (!$count) { $same++; next }
         return 0 if $count < length($xor) * 0.9;
@@ -1546,7 +1550,8 @@ sub foreign_member {
         next if $x eq $y;
         my $passes = sprintf('%08x', crc32($y)) eq ($sum{$file} // '');
         next if !$passes && ($blocks || $y !~ $text || $y eq substr $x, 0, length $y);
-        my ($code) = $passes && -f "$dir[0]/$file" ? classify("$dir[0]/$file", "$dir[1]/$file", $file) : 'bad';
+        my ($code) =
+            $passes && -f "$dir[0]/$file" ? classify("$dir[0]/$file", "$dir[1]/$file", $file) : 'bad';
         next if ($code // 'bad') ne 'bad';
         $found = "$file in it " . ($passes ? 'passes and' : 'is text and') . ' differs';
         last;
@@ -1566,7 +1571,8 @@ sub is_repacked {
         $all
     } @_;
     my $length = min(length $x, length $y);
-    return substr($x, 0, $length) eq substr($y, 0, $length) && length $y <= length $x ? '' : 'its content differs';
+    return substr($x, 0, $length) eq substr($y, 0, $length)
+        && length $y <= length $x ? '' : 'its content differs';
 }
 
 # What a changed copy is: damaged, minor, docs if only documentation changed, or bad with the
@@ -1582,9 +1588,11 @@ sub classify {
         if is_misplaced($a, $b);
     if (!intact($copy) && intact($ours)) {
         my $blocks  = overwritten($a, $b);
-        my $foreign = $path =~ /\.zip$/i ? foreign_member($ours, $copy, $blocks) : !$blocks && is_repacked($ours, $copy);
+        my $foreign = $path =~ /\.zip$/i ? foreign_member($ours, $copy, $blocks) : !$blocks
+            && is_repacked($ours, $copy);
         return ('bad', "fails its own check, but $foreign") if $foreign;
-        my $why    = !$blocks ? '' : $blocks == 1 ? ' as a block of 4 KiB is' : " as $blocks blocks of 4 KiB are";
+        my $why =
+            !$blocks ? '' : $blocks == 1 ? ' as a block of 4 KiB is' : " as $blocks blocks of 4 KiB are";
         return ('damaged', 'fails its own check' . ($why && "$why overwritten"));
     }
     my $kind = $path =~ /\.(html?|css)$/i && is_rewritten($a, $b) || minor($ours, $copy);
