@@ -31,8 +31,9 @@ Needs Perl, curl 7.84+, rsync, gpgv, unzip and the modules in `cpanfile`
 
 A mirror is a URL from `mirrors.csv`, or `web-url[,rsync-url]`; new ones are
 added there. Environment: `CTAN_MASTER` (rsync URL), `CTAN_MIRRORS`,
-`CTAN_KNOWN`, `CTAN_CACHE` (TeX Live key), `CTAN_SAVE` (seconds between saves,
-600), `CTAN_RATE` (requests per second to a mirror, one after another on one connection, `10/s`), `CTAN_AGAIN` (seconds before
+`CTAN_KNOWN`, `CTAN_CACHE` (TeX Live key), `CTAN_AGENT` (User-Agent for HTTP(S), by default one of
+those of wget, curl, tlmgr and browsers per mirror), `CTAN_SAVE` (seconds between saves,
+600), `CTAN_RATE` (requests per second to a mirror, over two connections together, `10/s`), `CTAN_AGAIN` (seconds before
 asking again for missing files and silent servers, 60), `CTAN_TIME` (seconds for the downloads from a mirror, 2700), `CTAN_PART` (`i/n`: with `-a`, check only part i of n,
 for several machines; mirrors on one server stay in one part).
 
@@ -45,7 +46,13 @@ was stopped.
   `-b 5` stops after 5 GB per mirror and goes on in the next run.
 - Other mirrors serve random files and archives over HTTP(S), 1000 per run.
   Files that were verified are not asked for again while they stay the same, so
-  each run checks new ones. All 70 GB over HTTP(S) would take days per mirror.
+  each run checks new ones. Core packages and programs get up to half of the 1 GB per run, so that the many
+  small files are not left waiting. All 70 GB over HTTP(S) would take days per mirror. The directory listings
+  that most servers show name the files and their sizes, so one request screens a directory: files
+  that are not listed or whose size does not fit come first. Only the download decides.
+- A server could send changed files only to people, and the true ones to rsync and to checkers. So
+  HTTP(S) requests look like those of wget, curl, tlmgr or a browser, and mirrors with rsync also serve
+  `-w` files over HTTP(S), half of them programs, installers and archives.
 - Core packages (TikZ/PGF, KOMA-Script, the LaTeX base, beamer, biblatex, ...) and programs (latexmk, biber,
   arara, every `.exe`, `.jar`, `.pl`, ...) come first. Mirrors that hash check the core's archives and programs again
   each time, also if they were fine before. From the others up to 200 MB of them are downloaded again.
@@ -63,8 +70,18 @@ was stopped.
 - Each mirror gets its own random sample of files.
 - Missing files only give a warning in `obsolete/`, if they are hidden (`.make`), or if they are PHP or object
   files, as many servers skip or refuse these. Their content is still checked.
-- A copy of the same size in which most differing bytes differ in a single bit is damaged, not modified: that is
-  a failing disk or memory.
+- Damage by a failing disk or memory is not an attack, but an attack can be made to look like it. So a copy only counts
+  as damaged if nothing in it can be someone's code, else as modified:
+  - Most differing bytes differ in a single bit, and no run of them differs more.
+  - Whole blocks of 4 KiB of a binary file hold zeros or text of other files, but not text at its start.
+  - A text file has garbage in it, but no other text.
+  - An archive fails its own check, but no member that still unpacks was changed.
+  - It is only cut off.
+  - Damaged programs need two other damaged files on the mirror that are no programs, as disks do not choose.
+  - Other content on each download is no excuse for files that run code or that TeX reads.
+
+  Someone who breaks several files with care can still pass as damage, but the mirror is then DAMAGED and not OK.
+  As size and time stay the same, a mirror only gets such files right again with `rsync --checksum`.
 - Files in a directory that the master wrote anew during the check, such as
   `install/`, are not counted as missing.
 - Differences in line endings, dates or gzip headers count as minor, broken
@@ -75,7 +92,7 @@ was stopped.
   count, and files that change `\catcode` or show text verbatim are not judged.
 - A web server that runs a PHP file sends its output, not the file: that is
   not counted as a difference, even if the output changes each time.
-- Each server gets one connection at a time and at most ten web requests per
+- Each server gets one rsync connection at a time, or two for HTTP(S), and at most ten web requests per
   second, or one if requests failed in the last run.
 - Some servers stop answering after some hundred requests. The check then stops
   too, and counts what it got until then.
@@ -111,6 +128,7 @@ Results are reused for 5 days (`-d`) and saved while running.
 
 The latest results of the daily check are at
 <https://eagleoutice.github.io/ctan-check/>, with a page per mirror that explains each finding and
-links a diff. Eight machines check an eighth of the mirrors each (`CTAN_PART`), and `ctan-check -m`
+links a diff. Only security findings (MODIFIED) make the daily check fail; a part that fails or is
+stopped gives a warning. Eight machines check an eighth of the mirrors each (`CTAN_PART`), and `ctan-check -m`
 puts their results together. Mirrors that were OK in the last 30 hours are skipped (`-r`). `site/build` makes the pages. Each run adds a small CSV file of the mirrors and one of
 the findings to `history/`.

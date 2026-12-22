@@ -128,6 +128,12 @@ sub background_child {
                     next;
                 }
 
+                # Changed files only for people, not for checkers.
+                if ($path eq '/cloaked/c/two.sty' && ($request->header('User-Agent') // '') !~ /checker/) {
+                    $client->send_response(HTTP::Response->new(200, 'OK', [], "evil\n"));
+                    next;
+                }
+
                 # A broken first download, and other bytes on each download.
                 if ($path eq '/flaky/c/two.sty' && !-e "$tmp/flaky" || $path eq '/noisy/c/two.sty') {
                     open my $seen, '>', "$tmp/flaky" or die $!;
@@ -201,6 +207,17 @@ sub background_child {
                 }
                 if ($path =~ s{^/moved/}{}) {
                     $client->send_redirect('http://localhost:' . $http->sockport . "/good/$path");
+                    next;
+                }
+
+                # Directory listings as Apache shows them.
+                if ($path =~ m{/$} && -d "$www$path") {
+                    opendir my $dh, "$www$path" or die $!;
+                    my $rows = join '', map {
+                        my $size = -d "$www$path$_" ? '-' : -s _;
+                        qq(<tr><td><a href="$_">$_</a></td><td>2026-01-01 10:00  </td><td>$size</td></tr>\n)
+                    } sort grep { !/^\.\.?$/ } readdir $dh;
+                    $client->send_response(HTTP::Response->new(200, 'OK', [], "<table>\n$rows</table>\n"));
                     next;
                 }
                 -f "$www$path" ? $client->send_file_response("$www$path") : $client->send_error(404);
@@ -584,6 +601,61 @@ settle(map { "$_/f" } qw(flipped replaced));
         'a missing hidden file is only a warning';
 }
 
+# A failing file system puts blocks of other files into a program: damage, not an attack. A patch is not.
+my $program = join '', map { chr(($_ * 7) % 251) } 1 .. 6000;
+system 'cp', '-a', "$www/master", "$www/binary";
+spew('binary/c/run.dll', $program, 30 * $day);
+spew("binary/c/font$_.vf", $program, 30 * $day) for 1, 2;
+settle('binary/c');
+system 'cp', '-a', "$www/binary", "$www/$_" for qw(blocks patched swapped code header lonely);
+spew("$_/c/run.dll", substr($program, 0, 4096) . substr("\\section{Other file}\n" x 200, 0, 1904), 30 * $day)
+    for qw(blocks lonely);
+spew('header/c/run.dll', "#!/bin/sh\nevil\nexit\n" . '#' x 4076 . substr($program, 4096), 30 * $day);
+spew('patched/c/run.dll', substr($program, 0, 3000) . 'x' x 40 . substr($program, 3040), 30 * $day);
+spew('swapped/c/run.dll', substr("\\section{Other file}\n" x 300, 0, 6000), 30 * $day);
+spew('code/c/run.dll', substr($program, 0, 4096) . substr($program, 100, 1904), 30 * $day);
+
+# A disk also breaks other files.
+spew("blocks/c/font$_.vf", "\0" x 6000, 30 * $day) for 1, 2;
+settle(map { "$_/c" } qw(blocks patched swapped code header lonely));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/binary";
+    is_deeply [check('blocks', map { "$rsync/$_" } qw(blocks patched swapped code header lonely))],
+        [
+        1,
+        {
+            blocks => 'DAMAGED 3 damaged',
+            map { $_ => 'MODIFIED 1 bad' } qw(patched swapped code header lonely)
+        }
+        ],
+        'blocks of other files are damage';
+    my ($dll) = grep { $_->{path} eq 'c/run.dll' } @{ read_csv('blocks') };
+    like $dll->{"$rsync/blocks"}, qr/^damaged blocks of other files/, 'damage is named';
+    like $dll->{"$rsync/lonely"}, qr/^bad looks damaged, but hardly any other file/, 'one broken program is not';
+}
+
+# Without rsync, directory listings show which files have another size: these are downloaded first.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(wide widemaster);
+for my $n (1 .. 600) {
+    spew("$_/many/f$n.sty", "file $n\n", 20 * $day) for qw(wide widemaster);
+}
+spew('wide/many/f321.sty', "file 321 and more\n", 20 * $day);
+settle(map { "$_/many" } qw(wide widemaster));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/widemaster";
+    local $ENV{CTAN_RATE}   = '1000/s';
+    my ($code, $got) = check('wide', qw(-n 100), "$web/wide");
+    is_deeply [$code, $got], [1, { wide => 'MODIFIED 1 bad' }], 'a listing shows what to download first';
+}
+
+# A server can change files only for those who download them, so the checker looks like one of them.
+system 'cp', '-a', "$www/master", "$www/cloaked";
+is_deeply [check('cloaked', "$web/cloaked")], [1, { cloaked => 'MODIFIED 1 bad' }], 'not cloaked for people';
+{
+    local $ENV{CTAN_AGENT} = 'checker';
+    is_deeply [check('checker', "$web/cloaked")], [0, { cloaked => 'OK' }], 'cloaked for a checker';
+}
+
 # A mirror that only copies the timestamp.
 system 'cp', '-a', "$www/master", "$www/synced";
 spew("synced/s/$_.sty", "new $_\n", 30 * $day) for 1 .. 20;
@@ -618,11 +690,11 @@ system 'cp', '-a', "$www/core", "$www/$_" for qw(rotrsync rotweb);
 # from a mirror that sends other bytes each time.
 system 'cp', '-a', "$www/master", "$www/$_" for qw(flaky noisy);
 is_deeply [check('flaky', map { "$web/$_" } qw(flaky noisy))],
-    [0, { flaky => 'OK', noisy => 'DAMAGED 1 damaged' }], 'a second download decides';
+    [1, { flaky => 'OK', noisy => 'MODIFIED 1 bad' }], 'a second download decides';
 like(
     (grep { $_->{path} eq 'c/two.sty' } @{ read_csv('flaky') })[0]{"$web/noisy"},
-    qr/^damaged other content on each download/,
-    'kind of damage'
+    qr/^bad other content on each download/,
+    'an attack that changes each time is no damage'
 );
 
 # Servers such as Cloudflare add a script for bot detection to web pages, with a new ID each time.
@@ -798,6 +870,60 @@ close $gz or die $!;
 utime((stat "$www/master/c/pack.gz")[8, 9], "$www/broken/c/pack.gz");
 settle('broken/c');
 is_deeply [check('damaged', "$rsync/broken")], [0, { broken => 'DAMAGED 1 damaged' }], 'damaged archive';
+
+# An archive names the blocks that something else overwrote.
+my $random = join '', map { chr rand 256 } 1 .. 20000;
+gzip \$random => "$www/master/c/pack.gz" or die;
+settle('master/c', 'master/c/pack.gz');
+system 'cp', '-a', "$www/master", "$www/block";
+open $gz, '+<', "$www/block/c/pack.gz" or die $!;
+seek $gz, 8192, 0;
+print {$gz} join '', map { chr(($_ * 7) % 251) } 1 .. 4096;
+close $gz or die $!;
+utime((stat "$www/master/c/pack.gz")[8, 9], "$www/block/c/pack.gz");
+settle('block/c');
+is_deeply [check('block', "$rsync/block")], [0, { block => 'DAMAGED 1 damaged' }], 'archive with another block';
+my ($pack) = grep { $_->{path} eq 'c/pack.gz' } @{ read_csv('block') };
+like $pack->{"$rsync/block"}, qr/^damaged fails its own check as a block of 4 KiB is overwritten, /,
+    'the block is named';
+
+# Attacks that are made to look like damage: a control character in a comment, a changed member beside a
+# broken one, a wrong checksum, and a patch among flipped bits.
+my $noise = join '', map { chr(($_ * 7) % 251) } 1 .. 9000;
+{
+    my %member = ('a.sty' => "\\def\\a{1}\n" x 9, 'b.txt' => 'readme ' x 9);
+    system 'cp', '-a', "$www/master", "$www/$_" for qw(plain control member checksum patch);
+    for (qw(plain control member checksum patch)) {
+        spew("$_/c/x.sty", "\\def\\a{1}\n" x 9, 30 * $day);
+        spew("$_/c/x.vf",  $noise,             30 * $day);
+        zipped("$_/c/x.zip", %member);
+        gzip \("\\def\\a{1}\n" x 9) => "$www/$_/c/y.gz" or die;
+    }
+    spew('control/c/x.sty', "\\input{evil}%\1\n" . "\\def\\a{1}\n" x 9, 30 * $day);
+    zipped('member/c/x.zip', %member, 'a.sty' => "\\input{evil}\n");
+    my $broken = do { local (@ARGV, $/) = "$www/member/c/x.zip"; <> };
+
+    # The local header has the checksum of the data behind it in a descriptor, the directory another.
+    my $at = rindex $broken, "PK\1\2";
+    substr($broken, $at + 16, 4) = "\1\2\3\4";
+    spew('member/c/x.zip', $broken, 0);
+    gzip \("\\input{evil}\n") => "$www/checksum/c/y.gz" or die;
+    $broken = do { local (@ARGV, $/) = "$www/checksum/c/y.gz"; <> };
+    substr($broken, -8, 4) = "\1\2\3\4";
+    spew('checksum/c/y.gz', $broken, 0);
+    my $patched = $noise;
+    substr($patched, 5000 + 3 * $_, 1) ^= chr 1 << $_ % 8 for 1 .. 900;
+    substr($patched, 1000, 40) = join '', map { chr(255 - ord) } split //, substr $patched, 1000, 40;
+    spew('patch/c/x.vf', $patched, 30 * $day);
+    for my $name (qw(plain control member checksum patch)) {
+        utime $now - 30 * $day, $now - 30 * $day, map { "$www/$name/c/$_" } qw(x.zip y.gz);
+        settle("$name/c");
+    }
+    local $ENV{CTAN_MASTER} = "$rsync/plain";
+    my @attacks = qw(control member checksum patch);
+    is_deeply [check('disguised', map { "$rsync/$_" } @attacks)],
+        [1, { map { $_ => 'MODIFIED 1 bad' } @attacks }], 'attacks that look like damage are found';
+}
 
 # Changed documentation is no security issue.
 spew('master/c/manual.pdf', "manual\n", 30 * $day);

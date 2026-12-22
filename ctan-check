@@ -2,6 +2,7 @@
 # Check that CTAN mirrors serve unmodified files.
 use v5.26;
 use warnings;
+use Compress::Zlib qw(crc32);
 use Digest::MD5;
 use File::Basename qw(dirname);
 use File::Copy     qw(copy move);
@@ -24,7 +25,7 @@ my $MASTER    = $ENV{CTAN_MASTER}  // 'rsync://rsync.dante.ctan.org/CTAN';
 my $MIRRORS   = $ENV{CTAN_MIRRORS} // "$RealBin/mirrors.csv";
 my $KNOWN     = $ENV{CTAN_KNOWN}   // "$RealBin/known.csv";
 my $CACHE     = $ENV{CTAN_CACHE}   // ($ENV{XDG_CACHE_HOME} // "$ENV{HOME}/.cache") . '/ctan-check';
-my $RATE      = $ENV{CTAN_RATE}    // '10/s';                  # one request after another, on one connection
+my $RATE      = $ENV{CTAN_RATE}    // '10/s';                  # together, over two connections
 my $WEB_TIME  = $ENV{CTAN_TIME}    // 2700;                    # seconds for the downloads from a mirror
 my $BYTES     = 1e9;                                           # to download per mirror and run
 my $VITAL     = 2e8;                                           # of these, to check files again that were fine
@@ -39,6 +40,20 @@ my $LIST_TIME = '20m';
 my @FILE      = qw(path size modified md5);
 my @MIRROR = qw(web rsync official protocols checked status warning verified web_check rsync_check server_hash
     hours_behind listed hashed differences notice);
+
+# A server could send changed files only to the people who download them: look like one of them.
+# Each mirror gets one of these for the run, so that a second download asks the same way.
+my @AGENTS =
+    $ENV{CTAN_AGENT}
+    ? ($ENV{CTAN_AGENT})
+    : (
+    'Wget/1.25.0',
+    'curl/8.17.0',
+    'texlive/lwp',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0'
+    );
+my $AGENT = $AGENTS[0];
 
 $ENV{LC_ALL}              = 'C';
 $ENV{TZ}                  = 'UTC';
@@ -294,23 +309,43 @@ sub checksums {
     return $ok, %md5;
 }
 
-# Download over one connection. Returns path => [HTTP code.curl exit code, final URL].
+# Download files. Returns path => [HTTP code.curl exit code, final URL]. Two connections share the rate, as
+# the answers of far servers take longer than the time between two requests, and so does a large file.
 sub web_files {
     my ($url, $to, @files) = @_;
+    my ($rate, $per) = $RATE =~ m{^(\d+)(/.*)};
+    my $lanes = @files > 2 && ($rate // 0) >= 2 ? 2 : 1;
+    my @open  = map {
+        my $lane = $_;
+        web_lane($url, $to, $lane, $lanes > 1 ? int($rate / 2) . $per : $RATE,
+            @files[grep { $_ % $lanes == $lane } 0 .. $#files]);
+    } 0 .. $lanes - 1;
+    return map {
+        my $fh = $_;
+        map { m{^(\S+) (\S+) \Q$to\E/(.*)} ? ($3, [$1, $2]) : () } <$fh>
+    } @open;
+}
+
+# Start a download over one connection.
+sub web_lane {
+    my ($url, $to, $lane, $rate, @files) = @_;
     write_file(
-        "$to.curl",
+        "$to.curl$lane",
         map {
             my $path = s{([^A-Za-z0-9._~/-])}{sprintf '%%%02X', ord $1}ger;
-            qq(url = "$url/$path"\noutput = "$to/$_"\n)
+
+            # A directory listing is a file beside its files.
+            my $out = m{/$} ? "$_.index" : $_;
+            qq(url = "$url/$path"\noutput = "$to/$out"\n)
         } @files
     );
     open my $fh, '-|', 'timeout', '--foreground', $WEB_TIME,
         qw(curl -qsLR --create-dirs --connect-timeout 15 --max-time 90
-        --max-redirs 3 -A ctan-check/1.0), '--proto-redir', '=http,https',
-        '--rate', $RATE, '--max-filesize', $limit, '-K', "$to.curl",
+        --max-redirs 3), '-A', $AGENT, '--proto-redir', '=http,https',
+        '--rate', $rate, '--max-filesize', $limit, '-K', "$to.curl$lane",
         '-w', '%{http_code}.%{exitcode} %{url_effective} %{filename_effective}\n'
         or return;
-    return map { m{^(\S+) (\S+) \Q$to\E/(.*)} ? ($3, [$1, $2]) : () } <$fh>;
+    return $fh;
 }
 
 # Download files in groups until the time is over. Stop when most of a group fails, as the
@@ -326,7 +361,7 @@ sub downloads {
         /web requests failed|refuses this|no answer over|stops answering/;
     my (%answer, @asked);
     while (@files && ($WEB_TIME = $end - time) > 0) {
-        my @group = splice @files, 0, 50;
+        my @group = splice @files, 0, keys %answer < 200 ? 50 : 200;
         my %new   = web_files($m->{web}, $to, @group);
         %answer = (%answer, %new);
         push @asked, grep { $new{$_} } @group;
@@ -339,6 +374,73 @@ sub downloads {
     }
     $WEB_TIME = 300;    # for asking again
     return %answer;
+}
+
+# Directory listings over HTTP(S) name many files and their sizes in one request. Files that one does not
+# name, or whose size does not fit, are the first to download. A listing only chooses what to download,
+# the download decides. Returns those files, suspicious ones of the vital ones first.
+sub screen {
+    my ($m, @files) = @_;
+    my $to = "$m->{dir}/lists";
+    my ($left, %seen, %in, @dirs, @found) = (int($opt{n} / 20));
+    for (@files) {
+        my $dir = dirname($_);
+        next if $dir eq '.' || $seen{$dir}++;
+        push @dirs, $dir;
+        last if !--$left;
+    }
+    push @{ $in{ dirname($_) } }, $_ for grep { hashable($_) } @paths;
+    my $time = $WEB_TIME;
+    $WEB_TIME = min($WEB_TIME, 300);
+
+    # A server that does not answer would make each request wait for a timeout.
+    my %answer = web_files($m->{web}, $to, map { "$_/" } @dirs[0 .. min(2, $#dirs)]);
+    %answer = (%answer, web_files($m->{web}, $to, map { "$_/" } @dirs[3 .. $#dirs]))
+        if @dirs > 3 && grep { is_answer($_->[0]) } values %answer;
+    $WEB_TIME = $time;
+    for my $dir (@dirs) {
+        next if ($answer{"$dir/.index"}[0] // '') ne '200.0';
+        my %listed = listing(slurp("$to/$dir/.index"));
+        next if keys %listed < 2;    # no listing, but some page
+        for my $path (@{ $in{$dir} }) {
+            my $size = $listed{ substr $path, length "$dir/" };
+            push @found, $path if !$size || !fits($master{$path}[0], @$size);
+        }
+    }
+    remove_tree($to);
+    return @found;
+}
+
+# The files of a directory listing: name => [size, how many decimals, unit] as shown.
+sub listing {
+    my ($html) = @_;
+    my %entity = (amp => '&', lt => '<', gt => '>', quot => '"', apos => "'", nbsp => ' ');
+    my %found;
+    for my $row (split /<tr\b|\n/i, $html) {
+        my ($href, $rest) = $row =~ /<a\s[^>]*?href="([^"?#]+)"[^>]*>.*?<\/a>(.*)/is or next;
+        next if $href =~ m{/$|^\w+:|^/|^\.\.};
+        my $name = $href =~ s{^\./}{}r =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ger;
+        $name =~
+            s/&(#x?[0-9a-f]+|\w+);/$1 =~ m{^#x(.+)}i ? chr hex $1 : $1 =~ m{^#(\d+)} ? chr $1 : $entity{$1} \/\/ "&$1;"/gie;
+        next if $name =~ m{/};
+        if ($rest =~ /data-value="(\d+)"/) { $found{$name} = [$1, 0, '']; next }
+        my $text = $rest =~ s/<[^>]*>/ /gr =~ s/&nbsp;/ /gr;
+        $text =~ s{\b\d{1,4}[-/.](\d\d?|[a-z]{3})[-/.]\d{2,4}\b|\b\d\d?:\d\d(:\d\d)?\b}{ }gi;
+        my ($value, $decimals, $unit) = $text =~ /(?:^|\s)(\d+(?:\.(\d+))?)\s*([kmgt]i?b?|b|bytes)?(?:\s|$)/i
+            or next;
+        $found{$name} = [$value, length($decimals // ''), uc substr $unit // '', 0, 1];
+        $found{$name}[2] = '' if $found{$name}[2] eq 'B';
+    }
+    return %found;
+}
+
+# Whether a size can be shown as a listing shows it: in bytes, or rounded in either kind of units.
+sub fits {
+    my ($size, $value, $decimals, $unit) = @_;
+    return $size == $value if $unit eq '';
+    my $power = index('KMGT', $unit) + 1;
+    my $step  = 10**-$decimals;
+    return grep { abs($size / $_**$power - $value) <= $step } 1024, 1000;
 }
 
 # Whether a server answered, if only that the file is missing.
@@ -541,21 +643,35 @@ sub choose {
         # Core packages first, then programs in up to half of the download, and some archives,
         # as people download them.
         @files = grep { hashable($_) } @files;
-        my $left = $BYTES / 2;
+        # They get up to half of the bytes, as the many small files would else have to wait for days.
+        my ($core, $left) = ($BYTES / 4, $BYTES / 2);
+        my @vital    = vital($m);
+        my @core     = grep { is_core($_) && ($core -= $master{$_}[0]) >= 0 } @files;
+        $left -= sum0 map { $master{$_}[0] } @core;
+        my @screened = $m->{web} eq '-'
+            || $m->{listed} ? () : screen($m, @vital, (shuffle grep { is_risky($_) } @files), @files);
         @files = (
-            vital($m),
-            (grep { is_core($_) } @files),
+            @screened[0 .. min(int($opt{n} / 2), scalar @screened) - 1],
+            @vital,
+            @core,
             (grep { is_program($_) && ($left -= $master{$_}[0]) >= 0 } @files),
-            (grep { is_download($_) } @files)[0 .. 499], @files
+            (grep { is_download($_) } @files)[0 .. 499],
+            @files
         );
         @files = grep { defined && !$seen{$_}++ } @files;
     }
     my $count = $m->{listed} ? $opt{w} : $opt{n};
     my @web   = grep { hashable($_) } @files;
+
+    # A server can send other files over HTTP(S) than over rsync, and people download over HTTP(S): half
+    # of the files there are programs, installers and archives, as changing those pays most.
+    if ($m->{listed}) {
+        my @risky = shuffle grep { is_risky($_) && hashable($_) && !$moved{$_} } @paths;
+        @web = (@risky[0 .. min(int($count / 2), scalar @risky) - 1], shuffle(@web));
+    }
     push @web, grep { hashable($_) } map { $paths[rand @paths] } 1 .. 10 * $count if @web < $count;
     %seen           = ();
     @web            = grep { !$seen{$_}++ } @web;
-    @web            = shuffle(@web) if $m->{listed};
     $m->{web_files} = $m->{web} eq '-' ? [] : [budget(splice @web, 0, $count)];
     @files = $m->{listed} ? budget(@files[0 .. min($opt{n}, scalar @files) - 1]) : () if !$m->{checksum};
 
@@ -576,6 +692,7 @@ sub check_content {
     my ($m) = @_;
     my ($web, $rsync) = map { "$m->{dir}/$_" } qw(web rsync);
     my (%found, %md5, $answers);
+    $AGENT = $AGENTS[rand @AGENTS];
     my $copied   = 1;
     my @download = @paths[grep { vec $m->{files}, $_, 1 } 0 .. $#paths];
     if ($m->{checksum}) {
@@ -683,6 +800,7 @@ sub check_content {
         answers => $answers,
         notice  => $m->{notice} // '',
         copied  => $copied,
+        agent   => $AGENT,
         files   => undef,
         delta   => undef,
 
@@ -751,6 +869,11 @@ sub is_program {
         m{\.(exe|dll|so|dylib|msi|pkg|dmg|jar|com|cmd|bat|ps1|vbs|sh|pl|pm|py|lua|tlu|rb|run|deb|rpm
         |appimage)$
         | ^systems/texlive/tlnet/archive/[^/]+\.(?:windows|[a-z0-9_]+-[a-z0-9]+)\.r\d+\.tar\.xz$}ix;
+}
+
+# What an attacker would change: what runs code and what people download.
+sub is_risky {
+    return is_program($_[0]) || is_download($_[0]) || is_core($_[0]);
 }
 
 # The archives and programs of the core, which are checked again each time.
@@ -1238,6 +1361,7 @@ sub explain {
     make_path($evidence);
     rsync_files($MASTER, "$evidence/master", grep { !-e "$evidence/master/$_" } @copies);
     unlink "$evidence/master.files";
+    my @doubtful;
     for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
         my ($copy) = grep { -f } map { evidence_of($m->{name}) . "/$_/$path" } qw(rsync web);
         my ($code, $kind) = $copy ? again($m, $path, $copy) : ();
@@ -1247,6 +1371,15 @@ sub explain {
         substr($m->{column}, $master{$path}[2], 1) = $CELL{$code};
         if ($code eq 'hash') { delete $m->{details}{$path}; next }
         $m->{details}{$path} = "$kind, $m->{details}{$path}" if $kind;
+        push @doubtful, $path if $code eq 'damaged' && is_program($path) && $kind !~ /^cut off/;
+    }
+
+    # A failing disk breaks files of all kinds. If only programs are broken, someone may have made it look so.
+    my $others = 0;
+    while ($m->{column} =~ /$CELL{damaged}/g) { $others++ if !is_program($paths[$-[0]]) }
+    for my $path ($others < 2 ? @doubtful : ()) {
+        substr($m->{column}, $master{$path}[2], 1) = $CELL{bad};
+        $m->{details}{$path} = "looks damaged, but hardly any other file here is: $m->{details}{$path}";
     }
     return;
 }
@@ -1255,15 +1388,21 @@ sub explain {
 sub again {
     my ($m, $path, $copy) = @_;
     return if $copy !~ m{/web/};
-    my $to     = "$tmp/again" . $zips++;
+    my $to    = "$tmp/again" . $zips++;
+    my $agent = $AGENT;
+    $AGENT = $m->{agent} // $AGENT;
     my %answer = web_files($m->{web}, $to, $path);
+    $AGENT = $agent;
     return if ($answer{$path}[0] // '') ne '200.0' || !-f "$to/$path";
     my $md5 = md5("$to/$path");
     return ('hash', '') if $md5 eq $master{$path}[3];
 
-    # Servers can add something new to a web page each time, and scripts that they run can print it.
-    return ('damaged', 'other content on each download')
-        if $md5 ne md5($copy) && $path !~ /\.html?$/i && !runs($path, "$evidence/master/$path", $copy);
+    # Servers can add something new to a web page each time, and scripts that they run can print it. A server
+    # can also change its attack each time, so that alone does not make it damage.
+    return if $md5 eq md5($copy) || $path =~ /\.html?$/i || runs($path, "$evidence/master/$path", $copy);
+    my ($code) = is_critical($path) ? classify("$evidence/master/$path", $copy, $path) : 'damaged';
+    return ('damaged', 'other content on each download') if ($code // '') eq 'damaged';
+    return ('bad',     'other content on each download') if ($code // 'bad') eq 'bad';
     return;
 }
 
@@ -1317,16 +1456,117 @@ sub is_rewritten {
 }
 
 # Whether most bytes that differ do so in a single bit, over all bits: a failing disk or memory does
-# that. Other content has few such bytes, and other case of letters is always the same bit.
+# that. Other content has few such bytes, and other case of letters is always the same bit. Such damage is
+# spread evenly: a run of bytes in which half of the bits or more differ is something else among it.
+my $HEAVY = join '', map { sprintf '\x%02x', $_ } grep { sprintf('%b', $_) =~ tr/1// >= 4 } 0 .. 255;
+
 sub is_flipped {
     my ($ours, $theirs) = @_;
     return if length $ours != length $theirs;
-    my $xor   = $ours ^ $theirs;
-    my $count = length($xor) - ($xor =~ tr/\0//);
+    my $xor = ($ours ^ $theirs) =~ tr/\0//dr;
     return
-           $count >= 32
-        && ($xor =~ tr/\x01\x02\x04\x08\x10\x20\x40\x80//) >= $count / 2
-        && 6 <= grep { index($xor, chr 1 << $_) >= 0 } 0 .. 7;
+           length $xor >= 32
+        && ($xor =~ tr/\x01\x02\x04\x08\x10\x20\x40\x80//) >= length($xor) / 2
+        && 6 <= (grep { index($xor, chr 1 << $_) >= 0 } 0 .. 7)
+        && $xor !~ /[$HEAVY](?:[^$HEAVY]{0,2}[$HEAVY]){4}/;
+}
+
+# Whether a binary file only differs in whole blocks of the file system that now hold zeros or text: a
+# failing disk or file system puts parts of other files there. A block of text in place of other text
+# could be code, so text files never count. Nor does text at the start, as that can make it a script.
+sub is_misplaced {
+    my ($ours, $theirs) = @_;
+    return if length $ours != length $theirs;
+    my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
+    my $found;
+    for (my $at = 0; $at < length $ours; $at += 4096) {
+        my ($x, $y) = map { substr $_, $at, 4096 } $ours, $theirs;
+        next   if $x eq $y;
+        return if $x =~ $text || $y !~ /^\0*\z/ && (!$at || $y !~ $text);
+        $found++;
+    }
+    return $found;
+}
+
+# Whether a text file only differs in garbage. Text among it could be code, and a control character in a
+# comment would hide that. Random bytes rarely have 12 printable ones in a row.
+sub is_garbled {
+    my ($ours, $theirs) = @_;
+    return if length $ours != length $theirs;
+    my $xor = $ours ^ $theirs;
+    my ($count, $printable) = (0, 0);
+    while ($xor =~ /[^\0](?:\0{0,8}[^\0])*/g) {
+        my $new = substr $theirs, $-[0], $+[0] - $-[0];
+        return if $new =~ /[\t\n\r -~]{12}/;
+        $count     += length $new;
+        $printable += $new =~ tr/\t\n\r -~//;
+    }
+    return $count && $printable <= $count / 2;
+}
+
+# How many blocks of the file system hold something else, if the rest of the file is the same. This only
+# names the damage: anyone can overwrite a block. Unrelated bytes are rarely the same.
+sub overwritten {
+    my ($ours, $theirs) = @_;
+    return 0 if length $ours != length $theirs;
+    my ($found, $same) = (0, 0);
+    for (my $at = 0; $at < length $ours; $at += 4096) {
+        my $xor = substr($ours, $at, 4096) ^ substr($theirs, $at, 4096);
+        my $count = $xor =~ tr/\0//c;
+        if (!$count) { $same++; next }
+        return 0 if $count < length($xor) * 0.9;
+        $found++;
+    }
+    return $same > $found ? $found : 0;
+}
+
+# Directories with the members of two zip files, or nothing if they are too large.
+sub unpacked {
+    my ($ours, $copy) = @_;
+    my ($bytes) = command(qw(unzip -Zt), $copy) =~ /(\d+) bytes uncompressed/;
+    return if !$bytes || $bytes > 1e9;    # no zip bombs
+    my @dir = map { "$tmp/zip" . $zips++ } 1, 2;
+    system 'sh', '-c', 'unzip -qq -o "$1" -d "$2" >/dev/null 2>&1 </dev/null', 'sh', $_->[0], $_->[1]
+        for [$ours, $dir[0]],
+        [$copy, $dir[1]];
+    return @dir;
+}
+
+# A broken zip file can still have changed members that unpack, with one broken member to look like
+# damage. Those that pass their check must be ours. Those that fail it must not be other text, unless
+# whole blocks are overwritten, as broken compressed text can look like text.
+sub foreign_member {
+    my ($ours, $copy, $blocks) = @_;
+    my @dir  = unpacked($ours, $copy) or return;
+    my %sum  = reverse command(qw(unzip -lv), $copy) =~ /\s([0-9a-f]{8})\s+(\S.*)$/mg;
+    my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
+    my $found;
+    for my $file (grep { is_critical($_) } map { substr $_, length "$dir[1]/" } files_in($dir[1])) {
+        my ($x, $y) = map { slurp("$_/$file") } @dir;
+        next if $x eq $y;
+        my $passes = sprintf('%08x', crc32($y)) eq ($sum{$file} // '');
+        next if !$passes && ($blocks || $y !~ $text || $y eq substr $x, 0, length $y);
+        my ($code) = $passes && -f "$dir[0]/$file" ? classify("$dir[0]/$file", "$dir[1]/$file", $file) : 'bad';
+        next if ($code // 'bad') ne 'bad';
+        $found = "$file in it " . ($passes ? 'passes and' : 'is text and') . ' differs';
+        last;
+    }
+    remove_tree(@dir);
+    return $found;
+}
+
+# Whether a broken archive of another kind unpacks to something that is not the start of our content.
+sub is_repacked {
+    my ($x, $y) = map {
+
+        # Without its checksums, as an attack could have a wrong one to look like damage.
+        my $file = IO::Uncompress::AnyUncompress->new($_, Transparent => 0, MultiStream => 1);
+        my ($all, $buffer) = ('');
+        while ($file && length $all < 1e8 && ($file->read($buffer, 1 << 20) // -1) > 0) { $all .= $buffer }
+        $all
+    } @_;
+    my $length = min(length $x, length $y);
+    return substr($x, 0, $length) eq substr($y, 0, $length) && length $y <= length $x ? '' : 'its content differs';
 }
 
 # What a changed copy is: damaged, minor, docs if only documentation changed, or bad with the
@@ -1338,20 +1578,24 @@ sub classify {
     return ('damaged', sprintf 'cut off after %d bytes', length $b)
         if length $b < length $a && $b eq substr $a, 0, length $b;
     return ('damaged', 'flipped bits, as from a failing disk or memory') if is_flipped($a, $b);
-    return ('damaged', 'fails its own check') if !intact($copy) && intact($ours);
+    return ('damaged', 'blocks of other files, as from a failing disk or file system')
+        if is_misplaced($a, $b);
+    if (!intact($copy) && intact($ours)) {
+        my $blocks  = overwritten($a, $b);
+        my $foreign = $path =~ /\.zip$/i ? foreign_member($ours, $copy, $blocks) : !$blocks && is_repacked($ours, $copy);
+        return ('bad', "fails its own check, but $foreign") if $foreign;
+        my $why    = !$blocks ? '' : $blocks == 1 ? ' as a block of 4 KiB is' : " as $blocks blocks of 4 KiB are";
+        return ('damaged', 'fails its own check' . ($why && "$why overwritten"));
+    }
     my $kind = $path =~ /\.(html?|css)$/i && is_rewritten($a, $b) || minor($ours, $copy);
     return ('minor', $kind) if $kind;
     my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
-    return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text;
+    return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text && is_garbled($a, $b);
     return ('comment', changed_line($a, $b))
         if $a =~ $text && is_critical($path) && only_comments($path, $a, $b);
     return (is_critical($path) ? 'bad' : 'docs', changed_line($a, $b)) if $a =~ $text;
-    my ($bytes) = $path =~ /\.zip$/i && command(qw(unzip -Zt), $copy) =~ /(\d+) bytes uncompressed/;
-    return is_critical($path) ? () : ('docs', 'other content') if !$bytes || $bytes > 1e9;    # no zip bombs
-    my @dir = map { "$tmp/zip" . $zips++ } 1, 2;
-    system 'sh', '-c', 'unzip -qq -o "$1" -d "$2" >/dev/null 2>&1', 'sh', $_->[0], $_->[1]
-        for [$ours, $dir[0]],
-        [$copy, $dir[1]];
+    my @dir = $path =~ /\.zip$/i ? unpacked($ours, $copy) : ();
+    return is_critical($path) ? () : ('docs', 'other content') if !@dir;
     my (%seen, @found);
 
     for my $file (

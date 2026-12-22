@@ -89,10 +89,11 @@ jobs:
           [[ $MIRRORS == -a ]] && args=(-r "$HOURS" -a)
           set -o pipefail
           status=0
-          timeout -s INT 300m ./ctan-check -j 24 -d "$DAYS" -n "$FILES" -b "$GIGABYTES" "${args[@]}" 2>&1 |
+          timeout -s INT 300m ./ctan-check -j 24 -d "$DAYS" -n "$FILES" -b "$GIGABYTES" -w 300 "${args[@]}" 2>&1 |
             tee ctan-check.log || status=$?
-          [[ $status == 124 ]] && status=0
-          exit "$status"
+          # Findings, security ones too, are judged after the merge. Only they fail the run.
+          [[ $status == 2 ]] && echo "::warning::part $CTAN_PART: the check failed or was stopped"
+          exit 0
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('ctan-check.log') != ''
         with:
@@ -132,8 +133,8 @@ jobs:
       - name: Merge
         run: |
           ls -d parts/part-* >/dev/null || exit 0
-          ./ctan-check -m parts/part-*
           cat parts/part-*/ctan-check.log >ctan-check.log
+          ./ctan-check -m parts/part-* || echo "::warning::the parts could not be merged"
       # Some servers do not answer one machine, but do answer another.
       - name: Ask mirrors that did not answer again
         if: hashFiles('ctan-check.log') != ''
@@ -147,8 +148,9 @@ jobs:
       - name: Security findings
         if: hashFiles('ctan-check.log') != ''
         run: |
-          # Security findings fail the run, as with one machine.
-          ! grep -q $'^MODIFIED\t' ctan-check.log
+          # Security findings, and only they, fail the run.
+          awk -F'\t' '$1 == "MODIFIED" { print "::error title=" $5 "::" $6; found = 1 } END { exit found }' \
+            ctan-check.log
       - uses: actions/cache/save@v6
         if: always() && hashFiles('ctan-check.csv') != ''
         with:

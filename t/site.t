@@ -47,6 +47,14 @@ substr($flipped, 200 + 3 * $_, 1) ^= chr 1 << $_ % 8 for 1 .. 500;
 spew('ctan-check.evidence/master/c/d.zip',                 slurp('ctan-check.evidence/master/c/b.zip'));
 spew('ctan-check.evidence/bad.example_ctan/rsync/c/d.zip', $flipped);
 
+# A block of another file.
+my $blocks = join '', map { chr(($_ * 7) % 251) } 1 .. 14000;
+spew('ctan-check.evidence/master/c/f.dll', $blocks);
+substr($blocks, 4096, 4096) = substr "other file\n" x 400, 0, 4096;
+spew('ctan-check.evidence/bad.example_ctan/rsync/c/f.dll', $blocks);
+spew('ctan-check.evidence/bad.example_ctan/rsync/c/h.dll', $blocks);
+spew('ctan-check.evidence/master/c/h.dll',                 slurp('ctan-check.evidence/master/c/f.dll'));
+
 spew('ctan-check.csv', <<"END");
 path,size,modified,md5,problem,differs,$bad,$ok
 c/a.sty,10,2026/01/01 00:00:00,abc,SECURITY,1,bad size=10 time=2026/01/02 00:00:00 md5=def,hash
@@ -54,6 +62,9 @@ c/b.zip,99,2026/01/01 00:00:00,abc,check,1,"damaged fails its own check, size=99
 c/c.sty,10,2026/01/01 00:00:00,abc,,0,hash,hash
 c/d.zip,99,2026/01/01 00:00:00,abc,check,1,"damaged fails its own check, size=99",hash
 c/e.txt,10,2026/01/01 00:00:00,abc,check,1,"minor line endings, size=11",hash
+c/f.dll,14000,2026/01/01 00:00:00,abc,check,1,"damaged blocks of other files, md5=def",hash
+c/h.dll,14000,2026/01/01 00:00:00,abc,SECURITY,1,"bad looks damaged, md5=def",hash
+c/g.txt,10,2026/01/01 00:00:00,abc,check,1,"minor only dates, md5=def",hash
 c/pkg/doc/x.tex,10,2026/01/01 00:00:00,abc,check,1,missing,hash
 c/pkg.zip,10,2026/01/01 00:00:00,abc,,0,hash,hash
 END
@@ -77,6 +88,11 @@ my $page = slurp('site/mirror/bad.example_ctan.html');
 like $page, qr/SECURITY.*<b>a\.sty<\/b>.*could be an attack.*>other content</s, 'reason of a modified file';
 like $page, qr/check.*<span class="same">c\/<\/span><b>b<\/b>\.zip.*>broken: fails its own check</s,
     'reason of a damaged file';
+like $page,   qr/>only dates</, 'reason of a harmless difference';
+like slurp('site/diff/bad.example_ctan_c_f.dll.txt'), qr/One whole block of 4 KiB holds.*--checksum/s,
+    'blocks of other files are explained';
+unlike slurp('site/diff/bad.example_ctan_c_h.dll.txt'), qr/failing disk/, 'an attack is not called damage';
+unlike slurp('site/diff/bad.example_ctan_c_b.zip.txt'), qr/whole block/, 'other changes are no blocks';
 like $page, qr/<b>pkg<\/b>\/doc\/x\.tex/, 'package of a file';
 like $page, qr/<span class="same">size=10<\/span> time=2026\/01\/01 00:00:00 md5=abc</,
     'what is the same is gray';
@@ -89,7 +105,7 @@ like $page,
     qr{searched at <a href="https://bad\.example/ctan/c/pkg/doc/x\.tex">.*searched at rsync://bad\.example/ctan/c/pkg/doc/x\.tex<br>should be as on rsync://[^<]*/CTAN/c/pkg/doc/x\.tex<},
     'places of a missing file';
 like $page,
-    qr{Files that differ.*a\.sty</b>.*<details><summary>Harmless differences \(1\)</summary>.*e\.txt</b>}s,
+    qr{Files that differ.*a\.sty</b>.*<details><summary>Harmless differences \(2\)</summary>.*e\.txt</b>}s,
     'harmless differences are folded';
 like slurp('site/summary.md'),              qr/Possible attacks.*bad\.example/s, 'summary';
 like slurp('history/2026-01-02.csv'),       qr/^mirror,status/,                  'history of mirrors';

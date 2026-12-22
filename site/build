@@ -151,7 +151,7 @@ sub table {
 # text, else the byte ranges that differ with a hex dump of the first, and for
 # zip files the members that fail their check or differ.
 sub diff {
-    my ($mirror, $path) = @_;
+    my ($mirror, $path, $code) = @_;
     my ($copy) = grep { -f } map { "$evidence/" . key($mirror) . "/$_/$path" } qw(rsync web);
     my $ours = "$evidence/master/$path";
     return '' if !$copy || !-f $ours;
@@ -160,7 +160,7 @@ sub diff {
         -T $copy && -T $ours
         ? command(qw(diff -u --label), "master/$path", '--label', "mirror/$path", $ours, $copy)
         : '';
-    $text ||= bytes($ours, $copy) . ($path =~ /\.zip$/i ? zip($ours, $copy) : '');
+    $text ||= bytes($ours, $copy, $code eq 'damaged') . ($path =~ /\.zip$/i ? zip($ours, $copy) : '');
     write_file($file, $text);
     return $file;
 }
@@ -201,7 +201,8 @@ sub slurp {
 
 # Regions of differing bytes. Differences less than 64 bytes apart are one region.
 sub bytes {
-    my ($a, $b) = map { slurp($_) } @_;
+    my ($a, $b) = map { slurp($_) } @_[0, 1];
+    my $is_damaged = $_[2];
     my $xor = ($a ^ $b) =~ s/[^\0]/\x01/gr;
     my @ranges;
     while ($xor =~ /\x01[\x01\0]{0,63}(?=\x01)|\x01/g) {
@@ -211,17 +212,24 @@ sub bytes {
     my $text = sprintf "Binary file. Master %d bytes, mirror %d bytes. %d bytes differ in %d regions.\n",
         length $a, length $b, ($xor =~ tr/\x01//), scalar @ranges;
 
-    # The same rule as is_flipped in ctan-check.
+    # Of what ctan-check found to be damaged, the same rule as in is_flipped.
     my $diff  = $a ^ $b;
     my $flips = $diff =~ tr/\x01\x02\x04\x08\x10\x20\x40\x80//;
     my $count = $xor  =~ tr/\x01//;
     $text .=
-          "$flips of them differ in a single bit, as from a failing disk or memory. This is no attack,\n"
-        . "but the file is broken.\n"
-        if length $a == length $b
+          "$flips of them differ in a single bit, as from a failing disk or memory. This is most likely\n"
+        . "no attack, but the file is broken.\n"
+        if $is_damaged
+        && length $a == length $b
         && $count >= 32
         && $flips >= $count / 2
         && 6 <= grep { index($diff, chr 1 << $_) >= 0 } 0 .. 7;
+    if (my $blocks = $is_damaged && overwritten($a, $b)) {
+        $text .=
+              ($blocks == 1 ? 'One whole block' : "$blocks whole blocks")
+            . " of 4 KiB hold@{[$blocks == 1 ? 's' : '']} other content and the rest is the same, as from a failing disk or\n"
+            . "file system. If size and time are the same as on the master, rsync only repairs this with --checksum.\n";
+    }
     $text .= sprintf "Different from byte %d on, as the sizes differ.\n", min(length $a, length $b)
         if length $a != length $b;
     $text .=
@@ -242,6 +250,21 @@ sub bytes {
         }
     }
     return $text;
+}
+
+# The same rule as in ctan-check: how many blocks of the file system hold something else.
+sub overwritten {
+    my ($ours, $theirs) = @_;
+    return 0 if length $ours != length $theirs;
+    my ($found, $same) = (0, 0);
+    for (my $at = 0; $at < length $ours; $at += 4096) {
+        my $xor = substr($ours, $at, 4096) ^ substr($theirs, $at, 4096);
+        my $count = $xor =~ tr/\0//c;
+        if (!$count) { $same++; next }
+        return 0 if $count < length($xor) * 0.9;
+        $found++;
+    }
+    return $same > $found ? $found : 0;
 }
 
 # Members of two zip files with other checksums, and what unzip -t says of the mirror's.
@@ -349,10 +372,11 @@ for my $m (@list) {
         my ($kind) = $detail =~ /^(.*), (?:size|time|md5)=/;
         my ($why, $full) = @{ $reason{$code} };
         $why  .= ($code eq 'minor' ? ' ' : ': ') . $kind if $kind && $code ne 'script';
+        $why =~ s/^only only /only /;
         $full .= ". $critical"                           if $problem eq 'SECURITY';
         my $ours   = "size=$size time=$time" . ($md5 && " md5=$md5");
         my $theirs = $detail =~ s/^.*, (?=(size|time|md5)=)//r;
-        my $diff   = diff($name, $path);
+        my $diff   = diff($name, $path, $code);
         return [
             qq(<span class="$problem" data-key="@{[$problem eq 'SECURITY' ? 0 : 1]}">$problem</span>),
             path($path),
