@@ -1098,6 +1098,26 @@ settle(map { "$_/v" } qw(before mistaken));
         'findings that were a bot check are dropped';
 }
 
+# Cloudflare delays scripts: it gives them another type, or one if they have none, and adds a script.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(scripts rocket injected);
+my $page =
+    qq(<html>\n<script type="text/javascript" src="a.js"></script>\n<script src="b.js"></script>\n</html>\n);
+my $id = '38d7180f5e1538b1dd693e66';
+my $rocket =
+      qq(<html>\n<script type="$id-text/javascript" src="a.js"></script>\n)
+    . qq(<script src="b.js" type="$id-text/javascript"></script>\n</html>\n)
+    . qq(<script src="/cdn-cgi/scripts/7d0fa10a/cloudflare-static/rocket-loader.min.js" defer></script>);
+spew('scripts/c/page.html',  $page,                                30 * $day);
+spew('rocket/c/page.html',   $rocket,                              30 * $day);
+spew('injected/c/page.html', $rocket =~ s/b\.js/evil.example.js/r, 30 * $day);
+settle(map { "$_/c" } qw(scripts rocket injected));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/scripts";
+    is_deeply [check('scripts', map { "$web/$_" } qw(rocket injected))],
+        [0, { rocket => 'OK 1 minor', injected => 'DIFFERS 1 docs' }],
+        'only the delay of scripts is harmless';
+}
+
 # Changed documentation is no security issue.
 spew('master/c/manual.pdf', "manual\n", 30 * $day);
 settle('master/c');

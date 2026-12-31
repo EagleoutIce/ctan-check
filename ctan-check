@@ -79,7 +79,7 @@ my @PAGE_EDITS = (
         qr{<script[^>]*>[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/[^<]*</script>}
     ],
     ['scripts that Cloudflare rewrites', qr{<script[^>]* src="/cdn-cgi/scripts/[^"<>]*"[^>]*></script>}],
-    ['scripts that Cloudflare rewrites', qr{<script[^>]*?\K type="[0-9a-f]{24}-text/javascript"}],
+    ['scripts that Cloudflare rewrites', qr{<script[^>]*? type="\K[0-9a-f]{24}-(?=text/javascript")}],
 );
 
 $ENV{LC_ALL}              = 'C';
@@ -1532,9 +1532,11 @@ sub runs {
 # Whether a web page only differs in what servers such as Cloudflare change in all pages, see @PAGE_EDITS.
 sub is_rewritten {
     my ($ours, $theirs) = @_;
-    my $page   = $theirs;
+    my $page = $theirs;
     my ($edit) = map { my ($what, $added) = @$_; $page =~ s/$added//g ? $what : () } @PAGE_EDITS;
-    my ($x, $y) = map { s/\s+//gr } $ours, $page;
+
+    # This type is the default, so it makes no difference whether it is there.
+    my ($x, $y) = map { s{<script\b[^>]*?\K type="text/javascript"}{}gr =~ s/\s+//gr } $ours, $page;
     return $edit // 'white space that the server changes' if $x eq $y;
 
     # Some servers put their own header and footer around each page. Scripts there are no harmless change.
