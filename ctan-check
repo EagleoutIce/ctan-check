@@ -240,7 +240,7 @@ sub parallel {
 # Call a function with path, size or link target, time and type of each entry; keep other lines.
 sub list {
     my ($url, $each, $message) = @_;
-    my $pid = open my $fh, '-|' // return;
+    my $pid = open(my $fh, '-|') // return;
     if (!$pid) {
         open STDERR, '>&', \*STDOUT;    # for errors such as an unknown module
                                         # All mirrors wait for the slowest listing, so it gets less time.
