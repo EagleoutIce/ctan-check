@@ -63,7 +63,7 @@ $ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 my %PROBLEM = (
     bad  => 'SECURITY',
     size => 'SECURITY',
-    map { $_ => 'check' } qw(docs script comment old missing extra time known minor damaged)
+    map { $_ => 'check' } qw(docs script comment old unsure missing extra time known minor damaged)
 );
 
 # Progress goes to STDERR.
@@ -82,7 +82,7 @@ my %CELL = (
     '' => ' ',
     split / /,
     'ok = hash # late l time t size s bad b docs c script r comment e old o missing m link k known n minor v '
-        . 'damaged d'
+        . 'damaged d unsure u'
 );
 
 my %opt = (
@@ -136,6 +136,7 @@ my %package;      # package directory => newest time in it
 my %moved;        # files that changed during the check
 my %rewritten;    # directories that changed during the check
 my $now;          # time of the last update
+my %former;       # path => "size time" => MD5, of earlier versions
 
 # Results: mirror => cells, path => mirror => cell, mirror => row.
 my (%column, %extra, %mirror);
@@ -240,7 +241,7 @@ sub parallel {
 # Call a function with path, size or link target, time and type of each entry; keep other lines.
 sub list {
     my ($url, $each, $message) = @_;
-    my $pid = open my $fh, '-|' // return;
+    my $pid = open(my $fh, '-|') // return;
     if (!$pid) {
         open STDERR, '>&', \*STDOUT;    # for errors such as an unknown module
                                         # All mirrors wait for the slowest listing, so it gets less time.
@@ -613,8 +614,8 @@ sub unverified {
             my $there = $m->{delta}{$path} // next;
             push @first, $path if $there->[0] eq $master{$path}[0];
         }
-        elsif ($cell =~ /[bcdemor]/) { push @first, $path }
-        else                         { push @rest,  $path }
+        elsif ($cell =~ /[bcdemoru]/) { push @first, $path }
+        else                          { push @rest,  $path }
     }
 
     # Small files first: they are most files, and those that TeX reads.
@@ -781,14 +782,18 @@ sub check_content {
         $found{$path} = 'known'
             if is_known($m->{name}, $path, $there{$path} ? $there{$path}[2] : $md5{$path});
     }
-    my ($code, %result) = judge($m, \%found);
+    my %version = (
+        map({ $_ => [undef, undef, $md5{$_}] } keys %md5),
+        map { $_ => [@{ $there{$_} }[1, 3, 2]] } keys %there
+    );
+    my ($code, %result) = judge($m, \%found, \%version);
 
     # Details to investigate, with copies of suspicious files.
     my (%details, @copies);
     for my $path (grep { $code->{$_} ne 'hash' } keys %$code) {
         my ($size, $time) = @{ $m->{delta}{$path} // [] };
         my ($file, $bytes, $md5, $when) = @{ $there{$path} // [] };
-        if ($file && $code->{$path} =~ /^(bad|size|old)$/) {
+        if ($file && $code->{$path} =~ /^(bad|size|old|unsure)$/) {
             my $copy = evidence_of($m->{name}) . substr $file, length $m->{dir};
             make_path(dirname($copy));
             copy($file, $copy) and push @copies, $path;
@@ -906,9 +911,19 @@ sub package_of {
     return;
 }
 
-# Turn the differences of a mirror into findings, its column, extra files and hours behind.
+# Whether the master had this version of a file in an earlier run. The MD5 decides if both are known.
+sub was_on_master {
+    my ($path, $size, $time, $md5) = @_;
+    my $versions = $former{$path} // return;
+    return 1 if $md5 && grep { $_ eq $md5 } values %$versions;
+    my $known = $versions->{ join ' ', $size // '', $time // '' } // return;
+    return !$md5 || $known eq '';
+}
+
+# Turn the differences of a mirror into findings, its column, extra files and hours behind. The versions
+# are the size, time and MD5 of files that were hashed or copied, as far as known.
 sub judge {
-    my ($m, $found) = @_;
+    my ($m, $found, $version) = @_;
     my $column = $m->{column};
     my $t      = min grep { defined } map { scalar synced("$m->{dir}/$_/timestamp") } qw(web rsync);
     my $lag    = defined $t ? max(0, int(($now - $t) / 3600)) : '';
@@ -953,6 +968,13 @@ sub judge {
             || $is =~ /^(missing|old)$/ && $busy->($path);
         $code{$path} = $is;
     }
+
+    # Anyone can give a changed file an older date, so only a version that the master had is old.
+    for my $path (grep { $code{$_} eq 'old' } keys %code) {
+        my ($size, $time, $md5) = @{ $version->{$path} // [] };
+        ($size, $time) = @{ $delta->{$path} // [] } if !defined $size;
+        $code{$path} = 'unsure' if !was_on_master($path, $size, $time, $md5);
+    }
     substr($column, $master{$_}[2], 1) = $CELL{ $code{$_} } for keys %code;
 
     # A finding that could not be checked again, as the download failed, is no finding any more.
@@ -996,15 +1018,15 @@ sub summary {
     while ($m->{column} =~ /m/g) { $obsolete++ if is_optional($paths[$-[0]]) }
     my $missing = $n{missing} - $obsolete;
     my $status =
-          $m->{is_partial}                         ? 'INCOMPLETE'
-        : $modified                                ? 'MODIFIED'
-        : $n{damaged}                              ? 'DAMAGED'
-        : "$web$rsync" !~ /ok/                     ? ($web eq 'blocked' ? 'BLOCKED' : 'DOWN')
-        : $n{old} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
-        : $missing                                 ? 'MISSING'
-        : $other || $n{comment}                    ? 'DIFFERS'
-        : $failed                                  ? 'INCOMPLETE'
-        :                                            'OK';
+          $m->{is_partial}                                       ? 'INCOMPLETE'
+        : $modified                                              ? 'MODIFIED'
+        : $n{damaged}                                            ? 'DAMAGED'
+        : "$web$rsync" !~ /ok/                                   ? ($web eq 'blocked' ? 'BLOCKED' : 'DOWN')
+        : $n{old} || $n{unsure} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
+        : $missing                                               ? 'MISSING'
+        : $other || $n{comment}                                  ? 'DIFFERS'
+        : $failed                                                ? 'INCOMPLETE'
+        :                                                          'OK';
     my @failed = (
         $m->{is_partial} ? 'stopped before hashing'         : (),
         $web eq 'failed' ? "no answer over HTTP(S)$failure" : (),
@@ -1021,8 +1043,8 @@ sub summary {
 
     # A mirror can copy the timestamp but not the files: then its old files changed long before it.
     my ($stale, @old) = (0);
-    if ($n{old} >= 20) {
-        while ($m->{column} =~ /o/g) { push @old, $master{ $paths[$-[0]] }[1] }
+    if ($n{old} + $n{unsure} >= 20) {
+        while ($m->{column} =~ /[ou]/g) { push @old, $master{ $paths[$-[0]] }[1] }
         my ($year, $month, $day) = (sort @old)[$#old / 2] =~ m{^(\d+)/(\d+)/(\d+)};
         my $age = int(($now - timegm(0, 0, 0, $day, $month - 1, $year)) / 86400);
         $stale = $age if 24 * $age > ($lag || 0) + 72;
@@ -1043,8 +1065,9 @@ sub summary {
         $other                                  ? "$other other documents or images differ"      : (),
         $n{comment}                             ? files($n{comment}) . ' with other comments'    : (),
         $missing                                ? files($missing) . ' missing'                   : (),
-        $obsolete                     ? files($obsolete, 'hidden, PHP or obsolete') . ' missing' : (),
-        $n{old}                       ? files($n{old}, 'old')                                    : (),
+        $obsolete  ? files($obsolete, 'hidden, PHP or obsolete') . ' missing'                    : (),
+        $n{old}    ? files($n{old}, 'old')                                                       : (),
+        $n{unsure} ? files($n{unsure}, 'older') . ' that the master is not known to have had'    : (),
         $lag ne '' && $lag >= $opt{g} ? "$lag hours behind"                                      : (),
         $stale ? "its timestamp looks wrong, half of the old files changed over $stale days ago" : (),
         $changed
@@ -1067,7 +1090,7 @@ sub summary {
         hashed       => $n{hash},
         differences  => join('; ',
             map { $n{$_} ? "$n{$_} $_" : () }
-                qw(bad size docs script comment damaged missing old late time link extra known minor)),
+                qw(bad size docs script comment damaged missing old unsure late time link extra known minor)),
         notice => $m->{notice} // '',
     };
 }
@@ -1082,8 +1105,33 @@ sub open_csv {
     return $head, sub { return $parser->getline($fh) };
 }
 
-# Read old cells, one character per file, of files the master did not change.
+# Earlier versions of the master are kept beside the copies.
+sub versions_file { return $opt{o} =~ s/\.csv$//r . '.evidence/versions.csv' }
+
+# Note a version of a file that the master had, unless it is the current one.
+sub remember {
+    my ($path, $size, $time, $md5) = @_;
+    my $here = $master{$path};
+    return if !$here || $size !~ /^\d/ || $here->[0] eq $size && $here->[1] eq $time;
+    $former{$path}{"$size $time"} ||= $md5;
+    return;
+}
+
+sub write_versions {
+    my @rows = map {
+        my $path = $_;
+        map { [$path, split(/ /, $_, 2), $former{$path}{$_}] } sort keys %{ $former{$path} }
+    } sort keys %former;
+    return if !@rows;
+    make_path($evidence);
+    write_csv(versions_file(), \@FILE, sub { return shift @rows });
+    return;
+}
+
+# Read old cells, one character per file, of files the master did not change. Remember the others.
 sub read_results {
+    my (undef, $next) = open_csv(versions_file(), @FILE);
+    while (my $row = $next && $next->()) { remember(@$row) }
     open my $fh, '<', $opt{o} or return;
     my $head  = $parser->getline($fh);
     my @at    = grep { $head->[$_] =~ m{://} } 0 .. $#$head;
@@ -1109,7 +1157,8 @@ sub read_results {
         my ($path, $size, $time, $md5) = @row;
         my $here = $master{$path};
         my $same = $here && $here->[0] eq $size && $here->[1] eq $time;
-        $here->[3] = $md5 if $same;
+        $here->[3] = $md5 if $same && $md5 ne '';    # the parts of a merge know different ones
+        remember($path, $size, $time, $md5) if !$same;
         next unless $same || $size eq '';
 
         if ($same && $is_plain) {
@@ -1172,7 +1221,15 @@ sub merge {
             remove_tree(evidence_of($name));
             system 'cp', '-a', $copies, evidence_of($name) if -d $copies;
         }
-        system "cp -an '$dir/ctan-check.evidence/master' '$evidence/' 2>/dev/null";
+
+        # Parts can have copies of earlier versions: those of the current one win.
+        my $from = "$dir/ctan-check.evidence/master";
+        for my $path (map { substr $_, length "$from/" } files_in($from)) {
+            my $to = "$evidence/master/$path";
+            next if -e $to && md5("$from/$path") ne ($master{$path} ? $master{$path}[3] : '');
+            make_path(dirname($to));
+            system 'cp', '-p', "$from/$path", $to;
+        }
     }
     %column = (%{ $base{column} }, %{ $take{column} });
     %detail = (%{ $base{detail} }, %{ $take{detail} });
@@ -1258,6 +1315,7 @@ sub write_results {
     }
     close $out                   or fail("cannot write $opt{o}: $!");
     move("$opt{o}.new", $opt{o}) or fail("cannot write $opt{o}: $!");
+    write_versions();
     return;
 }
 
@@ -1363,7 +1421,11 @@ sub explain {
     my ($m) = @_;
     my @copies = @{ $m->{copies} // [] } or return;
     make_path($evidence);
-    rsync_files($MASTER, "$evidence/master", grep { !-e "$evidence/master/$_" } @copies);
+
+    # A copy of an earlier run can be outdated, and would then make an old version look fine.
+    my @wanted = grep { md5("$evidence/master/$_") ne ($master{$_}[3] || '-') } @copies;
+    unlink map { "$evidence/master/$_" } @wanted;
+    rsync_files($MASTER, "$evidence/master", @wanted);
     unlink "$evidence/master.files";
     my @doubtful;
     for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
@@ -1622,7 +1684,7 @@ sub classify {
     my ($worst) = map {
         my $c = $_;
         grep { $_->[0] eq $c } @found
-    } qw(bad docs damaged minor);
+    } qw(bad docs comment damaged minor);
     return $worst ? @$worst : ('minor', 'only the zip directory differs');
 }
 
@@ -1721,9 +1783,9 @@ sub forgive_recent {
     my @gone = map { $master{$_}[2] } grep { $rewritten{ dirname($_) } } @paths;
     for my $m (@mirrors) {
         my $saved = $is_unsaved{ $m->{name} } // $m;
-        next if $saved->{column} !~ /[bscemor]/;
-        substr($saved->{column}, $_, 1) =~ s/[bscemor]/$CELL{late}/ for @at;
-        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/         for @gone;
+        next if $saved->{column} !~ /[bscemoru]/;
+        substr($saved->{column}, $_, 1) =~ s/[bscemoru]/$CELL{late}/ for @at;
+        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/          for @gone;
         push @unsaved, $saved if !$is_unsaved{ $m->{name} };
     }
     return;
@@ -1758,12 +1820,13 @@ sub read_master {
     return;
 }
 
-# Start from older results. With a listing, all other files are at least ok.
+# Start from older results. With a listing, all other files are at least ok. Findings about the content
+# stay until the file is checked again, as a listing says nothing about them.
 sub old_column {
     my ($m) = @_;
     my $old = $opt{f} ? '' : $column{ $m->{name} } // '';
     $old .= $CELL{''} x (@paths - length $old);
-    my $column = $m->{listed} ? $old =~ tr/#b/=/cr : $old =~ tr/#bm/ /cr;
+    my $column = $m->{listed} ? $old =~ tr/#bcder/=/cr : $old =~ tr/#bcdemoru/ /cr;
     substr($column, $_->[2], 1) = $CELL{ok} for known(keys %{ $m->{delta} // {} });
     return $column;
 }
@@ -1805,7 +1868,7 @@ sub tidy_evidence {
                 return push @master, [$_, $path] if $dir eq "$evidence/master";
                 my ($name, $here) = ($name{$dir}, $master{ $path =~ s{^(web|rsync)/}{}r });
                 my $cell = $name && $here ? substr $column{$name}, $here->[2], 1 : '';
-                $cell =~ /[bscovder]/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
+                $cell =~ /[bscovderu]/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
             }
         },
         $evidence
@@ -1871,8 +1934,9 @@ my @todo     = grep {
 } @mirrors;
 check_mirrors(@todo) if @todo;
 
-# Not while checking, as workers keep copies before their mirror is judged.
-tidy_evidence() if -d $evidence;
+# Not while checking, as workers keep copies before their mirror is judged. Without a check, no results
+# were read, and all copies would look needless.
+tidy_evidence() if @todo && -d $evidence;
 
 # Report the selected mirrors.
 my %count;

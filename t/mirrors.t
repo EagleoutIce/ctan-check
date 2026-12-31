@@ -305,7 +305,7 @@ is_deeply [check('both', $down, map { "$web/$_,$rsync/$_" } @mirrors)],
         link     => 'MODIFIED 1 bad',
         missing  => 'MISSING 1 missing',
         nostamp  => 'MODIFIED 1 bad',
-        older    => 'OUTDATED 1 old',
+        older    => 'OUTDATED 1 unsure',
         stale    => 'OUTDATED 1 late',
         tampered => 'MODIFIED 1 bad',
         touched  => 'OK',
@@ -352,6 +352,31 @@ is_deeply [$old->{"$web/good"}, $old->{"$web/tampered"} =~ s/ .*//r, $old->{prob
     ['hash', 'bad', 'SECURITY'],
     'merged results';
 ok -f "$tmp/merged.evidence/127.0.0.1_" . $http->sockport . '_tampered/web/c/old.sty', 'copies are merged';
+
+# A copy of an earlier version of the master gives way to that of a part.
+{
+    my $copy = "$tmp/merged.evidence/master/c/old.sty";
+    open my $fh, '>', $copy or die "$copy: $!";
+    print {$fh} "an earlier version\n";
+    close $fh or die "$copy: $!";
+    local $ENV{CTAN_MIRRORS} = "$tmp/merged.mirrors.csv";
+    system $^X, "$root/ctan-check", '-m', '-o', "$tmp/merged.csv", "$tmp/pa", "$tmp/pb";
+    open $fh, '<', $copy or die "$copy: $!";
+    is scalar <$fh>, "content of old.sty\n", 'a merge replaces an outdated copy of the master';
+}
+
+# A part that hashed nothing does not make the merge forget hashes of the master.
+check('pc', 'http://127.0.0.1:1/down');
+make_path("$tmp/pc");
+system 'cp', "$tmp/pc.csv",         "$tmp/pc/ctan-check.csv";
+system 'cp', "$tmp/pc.mirrors.csv", "$tmp/pc/mirrors.csv";
+system $^X,  '-pi',                 '-e', 's/\b[0-9a-f]{32}\b//', "$tmp/pc/ctan-check.csv";
+{
+    local $ENV{CTAN_MIRRORS} = "$tmp/hashes.mirrors.csv";
+    system $^X, "$root/ctan-check", '-m', '-o', "$tmp/hashes.csv", "$tmp/pa", "$tmp/pc";
+}
+my ($hashed) = grep { $_->{path} eq 'c/old.sty' } @{ read_csv('hashes') };
+like $hashed->{md5}, qr/^[0-9a-f]{32}$/, 'a merge keeps the hashes of the master';
 
 is_deeply [check('rsync', "$rsync/good")], [0, { good => 'OK' }], 'rsync only';
 
@@ -422,6 +447,8 @@ settle('touched/c');
 is_deeply [check('again', '-d', 0, "$rsync/touched")], [0, { touched => 'OK' }], 'keep hashes';
 is_deeply [check('again', '-f', "$rsync/touched")], [1, { touched => 'MODIFIED 1 bad' }], 'hash again';
 ok -s glob("$tmp/again.evidence/*_touched/*/c/old.sty"), 'copy of a modified file';
+check('again', "$rsync/touched");
+ok -s glob("$tmp/again.evidence/*_touched/*/c/old.sty"), 'copies stay when results are reused';
 system 'cp', '-p', "$www/master/c/old.sty", "$www/touched/c/old.sty";
 is_deeply [check('again', '-d', 0, "$rsync/touched")], [0, { touched => 'OK' }], 'fixed on the mirror';
 ok !-e "$tmp/again.evidence", 'copies are removed when the file is fine';
@@ -485,7 +512,8 @@ like $status{down}{warning},
 is_deeply [@{ $status{good} }{qw(warning verified)}], ['', '100.00%'], 'no warning for a good mirror';
 
 # Details of differences
-like $cell{'c/two.sty'}{older}, qr{^old size=6 time=\d{4}/\d\d/\d\d [\d:]{8} md5=[0-9a-f]{32}$}, 'older file';
+like $cell{'c/two.sty'}{older}, qr{^unsure size=6 time=\d{4}/\d\d/\d\d [\d:]{8} md5=[0-9a-f]{32}$},
+    'older file';
 like $cell{'c/two.sty'}{future}, qr{^bad line 1 is now "bad", size=4 .*md5=}, 'modified file';
 like $cell{'c/more.sty'}{fresh}, qr{^late size=5 },                           'recent file';
 my %row = map { $_->{path} => $_ } @$rows;
@@ -518,13 +546,13 @@ ok -s "$tmp/both.evidence/master/c/two.sty", 'copy from the master';
     waitpid $pid, 0;
     is $? >> 8, 2, 'exit code when stopped';
     my %stopped = map { $_->{rsync} =~ s{.*/}{}r => $_ } @{ read_csv('stop.mirrors') };
-    is_deeply [@{ $stopped{older} }{qw(status listed differences)}], ['INCOMPLETE', 8, '1 old; 1 late'],
+    is_deeply [@{ $stopped{older} }{qw(status listed differences)}], ['INCOMPLETE', 8, '1 unsure; 1 late'],
         'listing is saved';
     is $stopped{good}{status}, 'INCOMPLETE', 'one mirror at a time on one server';
     sleep 0.5;
     is system(qw(pgrep -f), '^curl -qsL'), 256, 'downloads stop too';
     my %saved = map { $_->{path} => $_ } @{ read_csv('stop') };
-    like $saved{'c/two.sty'}{"$web/older"}, qr/^old size=6/,    'differences are saved';
+    like $saved{'c/two.sty'}{"$web/older"}, qr/^unsure size=6/, 'differences are saved';
     like $saved{'c/old.sty'}{md5},          qr/^[0-9a-f]{32}$/, 'hashes of the master are saved';
 }
 
@@ -666,7 +694,7 @@ spew("frozen/s/$_.sty", "old $_\n", 60 * $day) for 1 .. 20;
 settle('frozen/s');
 {
     local $ENV{CTAN_MASTER} = "$rsync/synced";
-    is_deeply [check('frozen', "$rsync/frozen")], [0, { frozen => 'OUTDATED 20 old' }], 'old files';
+    is_deeply [check('frozen', "$rsync/frozen")], [0, { frozen => 'OUTDATED 20 unsure' }], 'old files';
     like read_csv('frozen.mirrors')->[0]{warning}, qr/timestamp looks wrong, half .* over (29|30) days ago/,
         'the timestamp does not fit the files';
 }
@@ -773,6 +801,19 @@ settle(map { "$_/c" } qw(comments comment lineend guard catcode diz));
     is $row->{warning}, '2 files with other comments', 'comments are named';
 }
 
+# The same within a zip file: the comment is named, and is more than another zip directory.
+system 'cp', '-a', "$www/zmaster", "$www/zcomment";
+zipped('zcomment/z/z.zip', 'z.sty' => "\\def\\z{1}\n% new\n", 'z.pdf' => "%PDF-1.4 one\n");
+utime $now - 30 * $day, $now - 30 * $day, "$www/zcomment/z/z.zip";
+settle('zcomment/z');
+{
+    local $ENV{CTAN_MASTER} = "$rsync/zmaster";
+    is_deeply [check('zcomment', "$rsync/zcomment")], [0, { zcomment => 'DIFFERS 1 comment' }],
+        'changed comments in a zip file';
+    my ($zip) = grep { $_->{path} eq 'z/z.zip' } @{ read_csv('zcomment') };
+    like $zip->{"$rsync/zcomment"}, qr/^comment z\.sty: line 2 is now "% new"/, 'the comment is named';
+}
+
 # Files that were not reached in the time for downloads are not failures.
 {
     local $ENV{CTAN_RATE} = '1/s';
@@ -855,8 +896,8 @@ is_deeply [check('old', '-d', 0, "$web/good,$rsync/good")], [0, { good => 'OK' }
 system 'cp', '-a', "$www/master", "$www/samesize";
 spew('samesize/c/two.sty', "CONTENT OF TWO.STY\n", 60 * $day);
 settle('samesize/c');
-is_deeply [check('samesize', "$rsync/samesize")], [0, { samesize => 'OUTDATED 1 old' }], 'older version';
-is_deeply [check('webold', "$web/samesize")], [0, { samesize => 'OUTDATED 1 old' }],
+is_deeply [check('samesize', "$rsync/samesize")], [0, { samesize => 'OUTDATED 1 unsure' }], 'older version';
+is_deeply [check('webold', "$web/samesize")], [0, { samesize => 'OUTDATED 1 unsure' }],
     'older version over HTTP';
 
 # Broken archives are damaged, not modified.
@@ -926,6 +967,66 @@ my $noise = join '', map { chr(($_ * 7) % 251) } 1 .. 9000;
     my @attacks = qw(control member checksum patch);
     is_deeply [check('disguised', map { "$rsync/$_" } @attacks)],
         [1, { map { $_ => 'MODIFIED 1 bad' } @attacks }], 'attacks that look like damage are found';
+}
+
+# The copy of the master from an earlier run is not what a later version is compared with.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(fixing unfixed);
+spew("$_/c/fix.sty", "\\def\\a{1}\n", 30 * $day) for qw(fixing unfixed);
+system 'cp', '-a', "$www/fixing", "$www/evil";
+spew('evil/c/fix.sty', "\\input{evil}\n", 30 * $day);
+settle(map { "$_/c" } qw(fixing unfixed evil));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/fixing";
+    is_deeply [check('fixing', "$rsync/evil")], [1, { evil => 'MODIFIED 1 bad' }],
+        'a copy of the master is kept';
+    spew('fixing/c/fix.sty',  "\\def\\a{1} \\fixed\n", 20 * $day);
+    spew('unfixed/c/fix.sty', "\\def\\a{1}\n",         15 * $day);
+    settle(map { "$_/c" } qw(fixing unfixed));
+    is_deeply [check('fixing', "$rsync/unfixed")], [1, { unfixed => 'MODIFIED 1 bad' }],
+        'an outdated copy of the master is replaced';
+}
+
+# Damage stays a finding until the file is checked again, also if there are many new files.
+system 'cp', '-a', "$www/master", "$www/filling";
+spew('filling/c/big.vf', $noise, 30 * $day);
+system 'cp', '-a', "$www/filling", "$www/rotten";
+spew('rotten/c/big.vf', $noise ^ join('', map { chr 1 << $_ % 8 } 1 .. 9000), 30 * $day);
+settle(map { "$_/c" } qw(filling rotten));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/filling";
+    my @kinds = (['kept', "$web/rotten"], ['keptrsync', "$refuse/rotten"]);
+    for my $kind (@kinds) {
+        is_deeply [check(@$kind)], [0, { rotten => 'DAMAGED 1 damaged' }], "$kind->[0]: damage is found";
+    }
+    for my $name (qw(filling rotten)) {
+        spew("$name/n/$_.sty", "new $_\n", 30 * $day) for 1 .. 200;
+        settle("$name/n");
+    }
+    for my $kind (@kinds) {
+        my ($name, $mirror) = @$kind;
+        is_deeply [check($name, qw(-d 0 -n 5 -w 1), $mirror)], [0, { rotten => 'DAMAGED 1 damaged' }],
+            "$name: damage is not forgotten";
+    }
+}
+
+# An older date alone does not make a version old: the master must have had it. Anyone can set a date.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(versions slow backdated);
+spew("$_/c/v.sty", "\\def\\v{1}\n", 30 * $day) for qw(versions slow backdated);
+settle(map { "$_/c" } qw(versions slow backdated));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/versions";
+    is_deeply [check('versions', "$rsync/slow")], [0, { slow => 'OK' }], 'the first version';
+    spew('versions/c/v.sty',  "\\def\\v{2} \n",  10 * $day);
+    spew('backdated/c/v.sty', "\\input{evil}\n", 40 * $day);
+    settle(map { "$_/c" } qw(versions backdated));
+    my %want = (slow => 'OUTDATED 1 old', backdated => 'OUTDATED 1 unsure');
+    is_deeply [check('versions', '-d', 0, map { "$rsync/$_" } sort keys %want)], [0, \%want],
+        'only a version that the master had is old';
+    is_deeply [check('versions', '-d', 0, map { "$web/$_" } sort keys %want)], [0, \%want],
+        'earlier versions are remembered';
+    my ($row) = grep { $_->{web} =~ /backdated$/ } @{ read_csv('versions.mirrors') };
+    is $row->{warning}, '1 older file that the master is not known to have had', 'the warning says so';
+    ok -f glob("$tmp/versions.evidence/*_backdated/web/c/v.sty"), 'a copy of the unknown version is kept';
 }
 
 # Changed documentation is no security issue.
