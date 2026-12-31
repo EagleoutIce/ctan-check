@@ -112,6 +112,15 @@ my %CELL = (
         . 'damaged d unsure u'
 );
 
+# Kinds of cells, as patterns.
+my @CONTENT  = qw(bad docs script comment damaged);            # a listing says nothing about these
+my $CONTENT  = cells(@CONTENT);
+my $KEPT     = cells(@CONTENT, qw(missing old unsure));        # stay until they are checked again
+my $FINDING  = cells(@CONTENT, qw(missing old unsure size));
+my $MODIFIED = cells(qw(bad size));
+
+sub cells { return '[' . join('', @CELL{@_}) . ']' }
+
 my %opt = (
     b => 0,
     d => 5,
@@ -125,6 +134,7 @@ my %opt = (
 );
 fail('usage: ctan-check [-f] [-bdgjnorsw value] -a | -u | mirror ..., see README.md')
     if !getopts('afmuhb:d:g:j:n:o:r:s:w:', \%opt) || $opt{h} || ($opt{a} || $opt{u} ? @ARGV : !@ARGV);
+
 for (qw(b d g j n r s w)) {
     fail("not a positive number: -$_ $opt{$_}") if $opt{$_} !~ /^\d{1,12}$/ || !$opt{$_} && !/[bdr]/;
 }
@@ -178,6 +188,14 @@ my $zips = 0;     # directories for unpacked archives
 # Entries of the files that are on the master. A slice of the hash would add others.
 sub known {
     return map { $master{$_} // () } @_;
+}
+
+# The files whose cells in a column are of some kind.
+sub paths_with {
+    my ($cells, $column) = @_;
+    my @found;
+    while ($column =~ /$cells/g) { push @found, $paths[$-[0]] }
+    return @found;
 }
 
 sub lines {
@@ -286,7 +304,14 @@ sub list {
         $each->($path, $size, $time, $type);
     }
     close $fh;
-    return grep { $? >> 8 == $_ } 0, 23, 24;
+    return rsync_worked();
+}
+
+# Whether rsync ended well. That files are gone or unreadable is no failure.
+sub rsync_worked {
+    my (@also) = @_;
+    my $code = $? >> 8;
+    return scalar grep { $code == $_ } 0, 23, 24, @also;
 }
 
 # Copy files in one connection. Missing files are no error.
@@ -297,7 +322,7 @@ sub rsync_files {
         "$url/", "$to/";
 
     # Files not reached in time (124), or gone meanwhile, are no failure. The others are complete.
-    return grep { $? >> 8 == $_ } 0, 23, 24, 124;
+    return rsync_worked(124);
 }
 
 # Let the server hash files in parts, as it is silent while reading. Returns success and path => MD5.
@@ -330,7 +355,7 @@ sub checksums {
         my %batch;
         while (<$fh>) { $batch{$2} = $1 if /^([0-9a-f]{32}) (.*)/ }
         close $fh;
-        $ok = grep { $? >> 8 == $_ } 0, 23, 24;
+        $ok = rsync_worked();
         $each->(%batch) if $each;
         @md5{ keys %batch } = values %batch;
     }
@@ -409,8 +434,7 @@ sub downloads {
         last if $answers < 100;
         delete $answer{ pop @asked } while !is_answer($answer{ $asked[-1] }[0]);
         my ($page) = grep { defined } map { $_->[2] } values %new;
-        $m->{notice} = join '; ', grep { $_ } $m->{notice},
-            "stops answering after $answers requests" . ($page ? ", then sends $page" : '');
+        add_notice($m, "stops answering after $answers requests" . ($page ? ", then sends $page" : ''));
         last;
     }
     $WEB_TIME = 300;    # for asking again
@@ -630,6 +654,12 @@ sub compare {
     return { listed => $count, delta => \%delta, checksum => $may_hash, notice => $notice };
 }
 
+sub add_notice {
+    my ($m, @text) = @_;
+    $m->{notice} = join '; ', grep { $_ } $m->{notice}, @text;
+    return;
+}
+
 # Lines of a server message about moved paths or rules, as these may concern us.
 sub notice {
     my $text = join ' ', grep {
@@ -651,8 +681,8 @@ sub unverified {
             my $there = $m->{delta}{$path} // next;
             push @first, $path if $there->[0] eq $master{$path}[0];
         }
-        elsif ($cell =~ /[bcdemoru]/) { push @first, $path }
-        else                          { push @rest,  $path }
+        elsif ($cell =~ /$KEPT/) { push @first, $path }
+        else                     { push @rest,  $path }
     }
 
     # Small files first: they are most files, and those that TeX reads.
@@ -767,10 +797,9 @@ sub check_content {
         # change, those are asked for again, and then judged like all other content.
         my @pages      = grep { $code{$_} eq 'page' } sort keys %code;
         my $is_blocked = @pages && (@pages >= $MANY_PAGES || 2 * @pages >= keys %code);
-        $m->{notice} = join '; ', grep { $_ } $m->{notice},
-            $is_blocked && "answers with $answer{ $pages[0] }[2] instead of files";
+        add_notice($m, "answers with $answer{ $pages[0] }[2] instead of files") if $is_blocked;
         my %other = map { $_ => 1 } grep { $_ ne host($m->{web}) } map { host($_->[1]) } values %answer;
-        $m->{notice} = join '; ', grep { $_ } $m->{notice}, map { "redirects to $_" } sort keys %other;
+        add_notice($m, map { "redirects to $_" } sort keys %other);
 
         # A download that did not end, also when it was stopped, leaves part of a file.
         unlink map { "$web/$_" } grep { ($code{$_} // '') ne '200.0' } @{ $m->{web_files} };
@@ -1025,7 +1054,7 @@ sub judge {
 
     # A finding that could not be checked again, as the download failed, is no finding any more.
     substr($column, $master{$_}[2], 1) = $CELL{''}
-        for grep { $master{$_} && !exists $code{$_} && substr($column, $master{$_}[2], 1) =~ /[bcder]/ }
+        for grep { $master{$_} && !exists $code{$_} && substr($column, $master{$_}[2], 1) =~ /$CONTENT/ }
         @{ $m->{web_files} // [] };
     return \%code, column => $column, extra => \%extra, lag => $lag;
 }
@@ -1056,14 +1085,12 @@ sub summary {
     my $asked    = @{ $m->{web_files} // [] } + 1;
     my $few      = $web eq 'ok' && $m->{answers} < 0.9 * $asked && $asked - $m->{answers};
     my $failed   = $m->{is_partial} || !$m->{copied} || $few;
-    my $modified = 0;
-    while ($m->{column} =~ /[bs]/g) { $modified++ if is_critical($paths[$-[0]]) }
-    my $other = $n{bad} + $n{size} + $n{docs} - $modified;
+    my $modified = grep { is_critical($_) } paths_with($MODIFIED, $m->{column});
+    my $other    = $n{bad} + $n{size} + $n{docs} - $modified;
 
     # Mirrors that lack files that nobody needs only get a warning.
-    my $obsolete = 0;
-    while ($m->{column} =~ /m/g) { $obsolete++ if is_optional($paths[$-[0]]) }
-    my $missing = $n{missing} - $obsolete;
+    my $obsolete = grep { is_optional($_) } paths_with($CELL{missing}, $m->{column});
+    my $missing  = $n{missing} - $obsolete;
     my $status =
           $m->{is_partial}                                       ? 'INCOMPLETE'
         : $modified                                              ? 'MODIFIED'
@@ -1089,9 +1116,9 @@ sub summary {
     );
 
     # A mirror can copy the timestamp but not the files: then its old files changed long before it.
-    my ($stale, @old) = (0);
+    my $stale = 0;
     if ($n{old} + $n{unsure} >= 20) {
-        while ($m->{column} =~ /[ou]/g) { push @old, $master{ $paths[$-[0]] }[1] }
+        my @old = map { $master{$_}[1] } paths_with(cells(qw(old unsure)), $m->{column});
         my ($year, $month, $day) = (sort @old)[$#old / 2] =~ m{^(\d+)/(\d+)/(\d+)};
         my $age = int(($now - timegm(0, 0, 0, $day, $month - 1, $year)) / 86400);
         $stale = $age if 24 * $age > ($lag || 0) + 72;
@@ -1475,7 +1502,7 @@ sub explain {
     rsync_files($MASTER, "$evidence/master", @wanted);
     unlink "$evidence/master.files";
     my @doubtful;
-    for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {
+    for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /$MODIFIED/ } @copies) {
         my ($copy) = grep { -f } map { evidence_of($m->{name}) . "/$_/$path" } qw(rsync web);
         my ($code, $kind) = $copy ? again($m, $path, $copy) : ();
         ($code, $kind) = runs($path, "$evidence/master/$path", $copy)     if $copy && !$code;
@@ -1488,8 +1515,7 @@ sub explain {
     }
 
     # A failing disk breaks files of all kinds. If only programs are broken, someone may have made it look so.
-    my $others = 0;
-    while ($m->{column} =~ /$CELL{damaged}/g) { $others++ if !is_program($paths[$-[0]]) }
+    my $others = grep { !is_program($_) } paths_with($CELL{damaged}, $m->{column});
     for my $path ($others < 2 ? @doubtful : ()) {
         substr($m->{column}, $master{$path}[2], 1) = $CELL{bad};
         $m->{details}{$path} = "looks damaged, but hardly any other file here is: $m->{details}{$path}";
@@ -1560,6 +1586,9 @@ sub is_rewritten {
     return $x eq $y && $theirs =~ /\xef\xbf\xbd/ ? 'characters that the server replaces' : ();
 }
 
+# Text has no control characters.
+my $TEXT = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
+
 # Whether most bytes that differ do so in a single bit, over all bits: a failing disk or memory does
 # that. Other content has few such bytes, and other case of letters is always the same bit. Such damage is
 # spread evenly: a run of bytes in which half of the bits or more differ is something else among it.
@@ -1582,12 +1611,11 @@ sub is_flipped {
 sub is_misplaced {
     my ($ours, $theirs) = @_;
     return if length $ours != length $theirs;
-    my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
     my $found;
     for (my $at = 0; $at < length $ours; $at += 4096) {
         my ($x, $y) = map { substr $_, $at, 4096 } $ours, $theirs;
         next   if $x eq $y;
-        return if $x =~ $text || $y !~ /^\0*\z/ && (!$at || $y !~ $text);
+        return if $x =~ $TEXT || $y !~ /^\0*\z/ && (!$at || $y !~ $TEXT);
         $found++;
     }
     return $found;
@@ -1642,15 +1670,14 @@ sub unpacked {
 # whole blocks are overwritten, as broken compressed text can look like text.
 sub foreign_member {
     my ($ours, $copy, $blocks) = @_;
-    my @dir  = unpacked($ours, $copy) or return;
-    my %sum  = reverse command(qw(unzip -lv), $copy) =~ /\s([0-9a-f]{8})\s+(\S.*)$/mg;
-    my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
+    my @dir = unpacked($ours, $copy) or return;
+    my %sum = reverse command(qw(unzip -lv), $copy) =~ /\s([0-9a-f]{8})\s+(\S.*)$/mg;
     my $found;
     for my $file (grep { is_critical($_) } map { substr $_, length "$dir[1]/" } files_in($dir[1])) {
         my ($x, $y) = map { slurp("$_/$file") } @dir;
         next if $x eq $y;
         my $passes = sprintf('%08x', crc32($y)) eq ($sum{$file} // '');
-        next if !$passes && ($blocks || $y !~ $text || $y eq substr $x, 0, length $y);
+        next if !$passes && ($blocks || $y !~ $TEXT || $y eq substr $x, 0, length $y);
         my ($code) =
             $passes && -f "$dir[0]/$file" ? classify("$dir[0]/$file", "$dir[1]/$file", $file) : 'bad';
         next if ($code // 'bad') ne 'bad';
@@ -1697,12 +1724,11 @@ sub classify {
         return ('damaged', 'fails its own check' . ($why && "$why overwritten"));
     }
     my $kind = $path =~ /\.(html?|css)$/i && is_rewritten($a, $b) || minor($ours, $copy);
-    return ('minor', $kind) if $kind;
-    my $text = qr/^[^\0-\x08\x0e-\x1a\x1c-\x1f]*\z/;
-    return ('damaged', 'garbled bytes in a text file') if $a =~ $text && $b !~ $text && is_garbled($a, $b);
+    return ('minor',   $kind)                          if $kind;
+    return ('damaged', 'garbled bytes in a text file') if $a =~ $TEXT && $b !~ $TEXT && is_garbled($a, $b);
     return ('comment', changed_line($a, $b))
-        if $a =~ $text && is_critical($path) && only_comments($path, $a, $b);
-    return (is_critical($path) ? 'bad' : 'docs', changed_line($a, $b)) if $a =~ $text;
+        if $a =~ $TEXT && is_critical($path) && only_comments($path, $a, $b);
+    return (is_critical($path) ? 'bad' : 'docs', changed_line($a, $b)) if $a =~ $TEXT;
     my @dir = $path =~ /\.zip$/i ? unpacked($ours, $copy) : ();
     return is_critical($path) ? () : ('docs', 'other content') if !@dir;
     my (%seen, @found);
@@ -1822,9 +1848,9 @@ sub forgive_recent {
     my @gone = map { $master{$_}[2] } grep { $rewritten{ dirname($_) } } @paths;
     for my $m (@mirrors) {
         my $saved = $is_unsaved{ $m->{name} } // $m;
-        next if $saved->{column} !~ /[bscemoru]/;
-        substr($saved->{column}, $_, 1) =~ s/[bscemoru]/$CELL{late}/ for @at;
-        substr($saved->{column}, $_, 1) =~ s/m/$CELL{late}/          for @gone;
+        next if $saved->{column} !~ /$FINDING/;
+        substr($saved->{column}, $_, 1) =~ s/$FINDING/$CELL{late}/       for @at;
+        substr($saved->{column}, $_, 1) =~ s/$CELL{missing}/$CELL{late}/ for @gone;
         push @unsaved, $saved if !$is_unsaved{ $m->{name} };
     }
     return;
@@ -1868,13 +1894,10 @@ sub old_column {
 
     # Findings of an earlier run can turn out to be a block that was not known then.
     my $copies = evidence_of($m->{name}) . '/web';
-    my @pages;
-    while ($old =~ /[bcder]/g) {
-        my $path = $paths[$-[0]];
-        push @pages, $path if block_page("$copies/$path", $path);
-    }
+    my @pages  = grep { block_page("$copies/$_", $_) } paths_with($CONTENT, $old);
     if (@pages >= $MANY_PAGES) { substr($old, $master{$_}[2], 1) = $CELL{''} for @pages }
-    my $column = $m->{listed} ? $old =~ tr/#bcder/=/cr : $old =~ tr/#bcdemoru/ /cr;
+    my ($keep, $else) = $m->{listed} ? ($CONTENT, $CELL{ok}) : ($KEPT, $CELL{''});
+    my $column = $old =~ s/(?!$CELL{hash}|$keep)./$else/gr;
     substr($column, $_->[2], 1) = $CELL{ok} for known(keys %{ $m->{delta} // {} });
     return $column;
 }
@@ -1916,7 +1939,7 @@ sub tidy_evidence {
                 return push @master, [$_, $path] if $dir eq "$evidence/master";
                 my ($name, $here) = ($name{$dir}, $master{ $path =~ s{^(web|rsync)/}{}r });
                 my $cell = $name && $here ? substr $column{$name}, $here->[2], 1 : '';
-                $cell =~ /[bscovderu]/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
+                $cell =~ /$FINDING|$CELL{minor}/ ? $needed{ $path =~ s{^(web|rsync)/}{}r } = 1 : unlink;
             }
         },
         $evidence
