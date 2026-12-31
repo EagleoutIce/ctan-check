@@ -1871,8 +1871,9 @@ my @todo     = grep {
 } @mirrors;
 check_mirrors(@todo) if @todo;
 
-# Not while checking, as workers keep copies before their mirror is judged.
-tidy_evidence() if -d $evidence;
+# Not while checking, as workers keep copies before their mirror is judged. Without a check, no results
+# were read, and all copies would look needless.
+tidy_evidence() if @todo && -d $evidence;
 
 # Report the selected mirrors.
 my %count;

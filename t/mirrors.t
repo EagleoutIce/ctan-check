@@ -422,6 +422,8 @@ settle('touched/c');
 is_deeply [check('again', '-d', 0, "$rsync/touched")], [0, { touched => 'OK' }], 'keep hashes';
 is_deeply [check('again', '-f', "$rsync/touched")], [1, { touched => 'MODIFIED 1 bad' }], 'hash again';
 ok -s glob("$tmp/again.evidence/*_touched/*/c/old.sty"), 'copy of a modified file';
+check('again', "$rsync/touched");
+ok -s glob("$tmp/again.evidence/*_touched/*/c/old.sty"), 'copies stay when results are reused';
 system 'cp', '-p', "$www/master/c/old.sty", "$www/touched/c/old.sty";
 is_deeply [check('again', '-d', 0, "$rsync/touched")], [0, { touched => 'OK' }], 'fixed on the mirror';
 ok !-e "$tmp/again.evidence", 'copies are removed when the file is fine';
