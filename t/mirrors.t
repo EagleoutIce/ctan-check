@@ -353,6 +353,19 @@ is_deeply [$old->{"$web/good"}, $old->{"$web/tampered"} =~ s/ .*//r, $old->{prob
     'merged results';
 ok -f "$tmp/merged.evidence/127.0.0.1_" . $http->sockport . '_tampered/web/c/old.sty', 'copies are merged';
 
+# A part that hashed nothing does not make the merge forget hashes of the master.
+check('pc', 'http://127.0.0.1:1/down');
+make_path("$tmp/pc");
+system 'cp', "$tmp/pc.csv",         "$tmp/pc/ctan-check.csv";
+system 'cp', "$tmp/pc.mirrors.csv", "$tmp/pc/mirrors.csv";
+system $^X,  '-pi',                 '-e', 's/\b[0-9a-f]{32}\b//', "$tmp/pc/ctan-check.csv";
+{
+    local $ENV{CTAN_MIRRORS} = "$tmp/hashes.mirrors.csv";
+    system $^X, "$root/ctan-check", '-m', '-o', "$tmp/hashes.csv", "$tmp/pa", "$tmp/pc";
+}
+my ($hashed) = grep { $_->{path} eq 'c/old.sty' } @{ read_csv('hashes') };
+like $hashed->{md5}, qr/^[0-9a-f]{32}$/, 'a merge keeps the hashes of the master';
+
 is_deeply [check('rsync', "$rsync/good")], [0, { good => 'OK' }], 'rsync only';
 
 # Differences that were looked at do not count, but only with the same content.

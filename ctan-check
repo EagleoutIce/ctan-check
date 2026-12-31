@@ -1109,7 +1109,7 @@ sub read_results {
         my ($path, $size, $time, $md5) = @row;
         my $here = $master{$path};
         my $same = $here && $here->[0] eq $size && $here->[1] eq $time;
-        $here->[3] = $md5 if $same;
+        $here->[3] = $md5 if $same && $md5 ne '';    # the parts of a merge know different ones
         next unless $same || $size eq '';
 
         if ($same && $is_plain) {
