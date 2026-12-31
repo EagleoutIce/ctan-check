@@ -102,12 +102,14 @@ was stopped.
 
 ## Adding cases
 
-Servers come up with new ways to not send a file as it is. Two tables at the top of `ctan-check` list them, and a new
+Servers come up with new ways to not send a file as it is. Three tables at the top of `ctan-check` list them, and a new
 case takes one line there and a test in `t/mirrors.t`:
 
 - `@BLOCK_PAGES`: what a server sends instead of files, such as a bot check. A mirror that sends many is blocked or
   not fully checked, but not modified. Fewer than 10 are judged like other content, as they could hide a change.
 - `@PAGE_EDITS`: what a server adds to every web page, such as a script. Pages that differ only in that are `minor`.
+
+- `@ADS`: ads that a server adds to web pages. Pages that differ only in that are `ads`.
 
 Single files are for `known.csv`.
 
@@ -116,7 +118,7 @@ Single files are for `known.csv`.
 Status of a mirror, the worst finding first: MODIFIED (files that TeX reads or
 that run code differ), DAMAGED (broken archives or flipped bits), OUTDATED (behind,
 or old versions), MISSING (files missing that matter), DIFFERS (documentation or
-pictures differ, or only TeX comments differ), INCOMPLETE (stopped, or many requests failed), OK, BLOCKED (answers with a web page such as a
+pictures differ, only TeX comments differ, or pages have ads), INCOMPLETE (stopped, or many requests failed), OK, BLOCKED (answers with a web page such as a
 bot check instead of files), DOWN.
 
 Cells of `ctan-check.csv`: `ok` same size and time, `hash` same MD5, `late`
@@ -125,7 +127,7 @@ content, `old` a version that the master had before, `unsure` an older date, but
 master, `missing`, `extra`, `link` link on one side only,
 `known` looked at and harmless, `minor` only line endings, dates or gzip header,
 `damaged` broken archive, `script` the web server runs the file (PHP) and sends
-what it prints, `comment` only TeX comments differ, empty for not checked. Differing cells add size, time
+what it prints, `comment` only TeX comments differ, `ads` the server adds only ads to the page, empty for not checked. Differing cells add size, time
 and MD5 on the mirror. The column `problem` is `SECURITY` for `size` or `bad` in
 a file that TeX reads or that runs code, `check` for other findings.
 

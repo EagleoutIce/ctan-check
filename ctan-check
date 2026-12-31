@@ -67,6 +67,16 @@ my @BLOCK_PAGES = (
 );
 my $MANY_PAGES = 10;    # so many are a block, fewer could hide a change
 
+# Ads that servers add to web pages: patterns, which are removed before the page is compared. They match
+# nothing but the ad, as an attack could hide in the rest. In them, [ ] is a space.
+my @ADS = (
+    qr{<script(?:[ ]async|[ ]crossorigin="anonymous")*
+        [ ]src="https://pagead2\.googlesyndication\.com/pagead/js/adsbygoogle\.js(?:\?client=[\w-]+)?"
+        (?:[ ]async|[ ]crossorigin="anonymous")*></script>}x,
+    qr{(<div[ ]style="[^"<>]*">)?<ins[ ]class="adsbygoogle"(?:[ ](?:style|data-[\w-]+)="[^"<>]*")*></ins>
+        <script>\(adsbygoogle=window\.adsbygoogle\|\|\[\]\)\.push\(\{\}\);</script>(?(1)</div>)}x,
+);
+
 # What servers change in every web page they send, which is harmless: what it is, and a pattern of what they
 # add, which is removed before the page is compared. For another case add a line, and a test.
 my @PAGE_EDITS = (
@@ -90,7 +100,7 @@ $ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
 my %PROBLEM = (
     bad  => 'SECURITY',
     size => 'SECURITY',
-    map { $_ => 'check' } qw(docs script comment old unsure missing extra time known minor damaged)
+    map { $_ => 'check' } qw(docs script comment ads old unsure missing extra time known minor damaged)
 );
 
 # Progress goes to STDERR.
@@ -109,11 +119,11 @@ my %CELL = (
     '' => ' ',
     split / /,
     'ok = hash # late l time t size s bad b docs c script r comment e old o missing m link k known n minor v '
-        . 'damaged d unsure u'
+        . 'damaged d unsure u ads a'
 );
 
 # Kinds of cells, as patterns.
-my @CONTENT  = qw(bad docs script comment damaged);            # a listing says nothing about these
+my @CONTENT  = qw(bad docs script comment ads damaged);        # a listing says nothing about these
 my $CONTENT  = cells(@CONTENT);
 my $KEPT     = cells(@CONTENT, qw(missing old unsure));        # stay until they are checked again
 my $FINDING  = cells(@CONTENT, qw(missing old unsure size));
@@ -1106,7 +1116,7 @@ sub summary {
         : "$web$rsync" !~ /ok/                                   ? ($web eq 'blocked' ? 'BLOCKED' : 'DOWN')
         : $n{old} || $n{unsure} || $lag ne '' && $lag >= $opt{g} ? 'OUTDATED'
         : $missing                                               ? 'MISSING'
-        : $other || $n{comment}                                  ? 'DIFFERS'
+        : $other || $n{comment} || $n{ads}                       ? 'DIFFERS'
         : $failed                                                ? 'INCOMPLETE'
         :                                                          'OK';
     my @failed = (
@@ -1146,6 +1156,7 @@ sub summary {
         $n{damaged}                             ? files($n{damaged}, 'damaged')                  : (),
         $other                                  ? "$other other documents or images differ"      : (),
         $n{comment}                             ? files($n{comment}) . ' with other comments'    : (),
+        $n{ads}                                 ? files($n{ads}) . ' with ads'                   : (),
         $missing                                ? files($missing) . ' missing'                   : (),
         $obsolete  ? files($obsolete, 'hidden, PHP or obsolete') . ' missing'                    : (),
         $n{old}    ? files($n{old}, 'old')                                                       : (),
@@ -1172,7 +1183,8 @@ sub summary {
         hashed       => $n{hash},
         differences  => join('; ',
             map { $n{$_} ? "$n{$_} $_" : () }
-                qw(bad size docs script comment damaged missing old unsure late time link extra known minor)),
+                qw(bad size docs script comment ads damaged missing old unsure late time link extra known minor)
+        ),
         notice => $m->{notice} // '',
     };
 }
@@ -1731,7 +1743,11 @@ sub classify {
             !$blocks ? '' : $blocks == 1 ? ' as a block of 4 KiB is' : " as $blocks blocks of 4 KiB are";
         return ('damaged', 'fails its own check' . ($why && "$why overwritten"));
     }
-    my $kind = $path =~ /\.(html?|css)$/i && is_rewritten($a, $b) || minor($ours, $copy);
+    my $is_web = $path =~ /\.(html?|css)$/i;
+    my $page   = $b;
+    if ($is_web) { $page =~ s/$_//g for @ADS }
+    return ('ads', 'ads that the server adds') if $page ne $b && is_rewritten($a, $page);
+    my $kind = $is_web && is_rewritten($a, $b) || minor($ours, $copy);
     return ('minor',   $kind)                          if $kind;
     return ('damaged', 'garbled bytes in a text file') if $a =~ $TEXT && $b !~ $TEXT && is_garbled($a, $b);
     return ('comment', changed_line($a, $b))
@@ -1757,7 +1773,7 @@ sub classify {
     my ($worst) = map {
         my $c = $_;
         grep { $_->[0] eq $c } @found
-    } qw(bad docs comment damaged minor);
+    } qw(bad docs comment ads damaged minor);
     return $worst ? @$worst : ('minor', 'only the zip directory differs');
 }
 

@@ -30,6 +30,7 @@ my %reason = (
     script  =>
         ['PHP output', 'the server runs the file and sends what it prints, so its content there is unknown'],
     comment => ['TeX comments',  'only comments differ, which TeX skips'],
+    ads     => ['ads',           'the server adds ads to the page, and changes nothing else'],
     known   => ['known',         'a difference that was looked at, see known.csv'],
     old     => ['older version', 'an older version than on the master'],
     unsure  => ['older date',    'older, but not a version that the master is known to have had'],
@@ -50,6 +51,7 @@ my %weight = (
     link    => 3,
     docs    => 3,
     extra   => 4,
+    ads     => 4,
     time    => 4,
     map { $_ => 5 } qw(comment script known minor)
 );

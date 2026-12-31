@@ -1144,6 +1144,38 @@ settle(map { "$_/c" } qw(scripts rocket injected));
         'only the delay of scripts is harmless';
 }
 
+# Ads are a finding of their own, but nothing may hide beside them, in them, or in another loader.
+system 'cp', '-a', "$www/scripts", "$www/$_" for qw(ads adshidden adsloader adsevent);
+my $ads =
+      '<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1"'
+    . ' crossorigin="anonymous"></script><div style="margin:16px auto"><ins class="adsbygoogle"'
+    . ' style="display:block" data-ad-client="ca-pub-1"></ins>'
+    . '<script>(adsbygoogle=window.adsbygoogle||[]).push({});</script></div>';
+my %with = (
+    ads       => $ads,
+    adshidden => $ads . '<script>evil()</script>',
+    adsloader => $ads =~ s/googlesyndication\.com/evil.example/r,
+    adsevent  => $ads =~ s/ data-ad-client/ onclick/r,
+);
+for my $name (sort keys %with) {
+    spew("$name/c/page.html", $page =~ s{</html>}{$with{$name}</html>}r, 30 * $day);
+    settle("$name/c");
+}
+{
+    local $ENV{CTAN_MASTER} = "$rsync/scripts";
+    is_deeply [check('ads', map { "$web/$_" } sort keys %with)],
+        [
+        0,
+        {
+            ads => 'DIFFERS 1 ads',
+            map { $_ => 'DIFFERS 1 docs' } qw(adshidden adsloader adsevent)
+        }
+        ],
+        'ads are named, but only ads';
+    my ($row) = grep { $_->{web} =~ m{/ads$} } @{ read_csv('ads.mirrors') };
+    is $row->{warning}, '1 file with ads', 'also in the warning';
+}
+
 # Changed documentation is no security issue.
 spew('master/c/manual.pdf', "manual\n", 30 * $day);
 settle('master/c');
