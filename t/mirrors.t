@@ -111,6 +111,12 @@ my @servers = (
 my $main = $$;
 END { kill TERM => @servers if @servers && $$ == $main }
 
+# Another one for each request, as from Tencent EdgeOne.
+sub bot_check {
+    return
+        qq(<script>function a(){for(var n=0;n<$_[0];n++);return "EO_Bot_Ssid="+n}document.cookie=a();</script>);
+}
+
 sub background_child {
     my ($client) = @_;
     return background(
@@ -158,6 +164,19 @@ sub background_child {
                     print {$log} "$path\n";
                     $client->send_error(429);
                     next;
+                }
+
+                # Like Tencent EdgeOne: a bot check instead of all files after 150 requests, with status 200.
+                if ($path =~ m{^/botcheck/}) {
+                    open my $log, '+>>', "$tmp/botcheck" or die $!;
+                    print {$log} "$path\n";
+                    $log->flush;
+                    seek $log, 0, 0;
+                    my $count = () = <$log>;
+                    if ($count > 150) {
+                        $client->send_response(HTTP::Response->new(200, 'OK', [], bot_check($count)));
+                        next;
+                    }
                 }
 
                 # Refuse all after 150 requests.
@@ -1027,6 +1046,38 @@ settle(map { "$_/c" } qw(versions slow backdated));
     my ($row) = grep { $_->{web} =~ /backdated$/ } @{ read_csv('versions.mirrors') };
     is $row->{warning}, '1 older file that the master is not known to have had', 'the warning says so';
     ok -f glob("$tmp/versions.evidence/*_backdated/web/c/v.sty"), 'a copy of the unknown version is kept';
+}
+
+# A bot check instead of files is a block and no change, and the check stops asking.
+system 'cp', '-a', "$www/refusing", "$www/botcheck";
+{
+    local $ENV{CTAN_MASTER} = "$rsync/refusing";
+    local $ENV{CTAN_RATE}   = '1000/s';
+    is_deeply [check('botcheck', qw(-n 450), "$web/botcheck")], [0, { botcheck => 'OK' }],
+        'a bot check is no change';
+    like read_csv('botcheck.mirrors')->[0]{notice},
+        qr/^stops answering after 1\d\d requests, then sends a bot check of Tencent EdgeOne/,
+        'the bot check is named';
+    open my $log, '<', "$tmp/botcheck" or die $!;
+    my $asked = () = <$log>;
+    cmp_ok $asked, '<=', 260, 'stop at the bot check';
+}
+
+# A single file that looks like a web page can hide a change. Some files of CTAN do look like one.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(weblike webchanged webhidden);
+for (qw(weblike webchanged webhidden)) {
+    spew("$_/c/form.txt",  "<html>\na form of CTAN\n</html>\n",   30 * $day);
+    spew("$_/c/page.html", "<html>\n<body>one</body>\n</html>\n", 30 * $day);
+}
+spew('webchanged/c/page.html', "<html>\n<body>two</body>\n</html>\n", 30 * $day);
+spew('webhidden/c/two.sty',    "<html>\n\\input{evil}\n</html>\n",    30 * $day);
+settle(map { "$_/c" } qw(weblike webchanged webhidden));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/weblike";
+    is_deeply [check('weblike', map { "$web/$_" } qw(weblike webchanged webhidden))],
+        [1, { weblike => 'OK', webchanged => 'DIFFERS 1 docs', webhidden => 'MODIFIED 1 bad' }],
+        'files that look like web pages are checked';
+    is join('', map { $_->{notice} } @{ read_csv('weblike.mirrors') }), '', 'and are no block';
 }
 
 # Changed documentation is no security issue.

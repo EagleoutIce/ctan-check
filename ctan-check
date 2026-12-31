@@ -55,6 +55,18 @@ my @AGENTS =
     );
 my $AGENT = $AGENTS[0];
 
+# What servers send instead of files, with status 200, such as a bot check: what it is, a pattern of the whole
+# answer, and whether that also tells it from the web pages on CTAN. For another case add a line, and a test.
+my @BLOCK_PAGES = (
+    [
+        'a bot check of Tencent EdgeOne',
+        qr{\A\s*<script\b(?:(?!</script).)*\bEO_Bot_Ssid=.*</script>\s*\z}is, 1
+    ],
+    ['a web page', qr{\A\s*<(?:!doctype\s+html|html)\b}i,                0],
+    ['a script',   qr{\A\s*<script\b(?:(?!</script).)*</script>\s*\z}is, 0],
+);
+my $MANY_PAGES = 10;    # so many are a block, fewer could hide a change
+
 # What servers change in every web page they send, which is harmless: what it is, and a pattern of what they
 # add, which is removed before the page is compared. For another case add a line, and a test.
 my @PAGE_EDITS = (
@@ -325,8 +337,9 @@ sub checksums {
     return $ok, %md5;
 }
 
-# Download files. Returns path => [HTTP code.curl exit code, final URL]. Two connections share the rate, as
-# the answers of far servers take longer than the time between two requests, and so does a large file.
+# Download files. Returns path => [HTTP code.curl exit code, final URL], or ['page', URL, what it is] for those
+# in @BLOCK_PAGES. Two connections share the rate, as the answers of far servers take longer than the time
+# between two requests, and so does a large file.
 sub web_files {
     my ($url, $to, @files) = @_;
     my ($rate, $per) = $RATE =~ m{^(\d+)(/.*)};
@@ -339,10 +352,17 @@ sub web_files {
             @files[grep { $_ % $lanes == $lane } 0 .. $#files]
         );
     } 0 .. $lanes - 1;
-    return map {
-        my $fh = $_;
-        map { m{^(\S+) (\S+) \Q$to\E/(.*)} ? ($3, [$1, $2]) : () } <$fh>
-    } @open;
+    my %answer;
+    for my $fh (@open) {
+        while (<$fh>) {
+            my ($code, $final, $path) = m{^(\S+) (\S+) \Q$to\E/(.*)} or next;
+
+            # A directory listing is a web page.
+            my $page = $code eq '200.0' && $path !~ m{/\.index$} && block_page("$to/$path", $path);
+            $answer{$path} = $page ? ['page', $final, $page] : [$code, $final];
+        }
+    }
+    return %answer;
 }
 
 # Start a download over one connection.
@@ -388,7 +408,9 @@ sub downloads {
         my $answers = grep { is_answer($_->[0]) } values %answer;
         last if $answers < 100;
         delete $answer{ pop @asked } while !is_answer($answer{ $asked[-1] }[0]);
-        $m->{notice} = join '; ', grep { $_ } $m->{notice}, "stops answering after $answers requests";
+        my ($page) = grep { defined } map { $_->[2] } values %new;
+        $m->{notice} = join '; ', grep { $_ } $m->{notice},
+            "stops answering after $answers requests" . ($page ? ", then sends $page" : '');
         last;
     }
     $WEB_TIME = 300;    # for asking again
@@ -741,12 +763,12 @@ sub check_content {
         # Files not reached in the time for downloads are not failures.
         $m->{web_files} = [grep { exists $code{$_} } @{ $m->{web_files} }];
 
-        # Web pages instead of files are a block such as a bot check, not a change.
-        my @blocked = grep { $code{$_} eq '200.0' && is_page("$web/$_") } keys %code;
-        @blocked     = () if !grep { !/\.html?$/ } @blocked;
-        $code{$_}    = 'page' for @blocked;
+        # Many web pages instead of files are a block such as a bot check, not a change. As a few could hide a
+        # change, those are asked for again, and then judged like all other content.
+        my @pages      = grep { $code{$_} eq 'page' } sort keys %code;
+        my $is_blocked = @pages && (@pages >= $MANY_PAGES || 2 * @pages >= keys %code);
         $m->{notice} = join '; ', grep { $_ } $m->{notice},
-            @blocked && 'answers with a web page instead of files';
+            $is_blocked && "answers with $answer{ $pages[0] }[2] instead of files";
         my %other = map { $_ => 1 } grep { $_ ne host($m->{web}) } map { host($_->[1]) } values %answer;
         $m->{notice} = join '; ', grep { $_ } $m->{notice}, map { "redirects to $_" } sort keys %other;
 
@@ -760,14 +782,19 @@ sub check_content {
         # A mirror can be in the middle of a sync, or fail or answer wrongly once: ask again later.
         my $works = ($code{timestamp} // '') =~ /^200\./;
         my @again = grep {
-            ($found{$_} // '') eq 'missing' || $works && $code{$_} =~ /^(000|200)\./ && !is_answer($code{$_})
+                   ($found{$_} // '') eq 'missing'
+                || $works && $code{$_} =~ /^(000|200)\./ && !is_answer($code{$_})
+                || $works
+                && $code{$_} eq 'page'
+                && !$is_blocked
         } keys %code;
         if (@again) {
             sleep $AGAIN;
             my %again = web_files($m->{web}, $web, @again);
             for my $path (@again) {
                 my $code = $again{$path}[0] // '';
-                $code{$path} = $code if is_answer($code);
+                $code        = '200.0' if $code eq 'page' && $code{$path} eq 'page';
+                $code{$path} = $code   if is_answer($code);
                 unlink "$web/$path" if $code ne '200.0';
                 delete $found{$path};
                 $found{$path} = 'bad'     if $code eq '200.63';
@@ -860,11 +887,15 @@ sub is_known {
     } @known;
 }
 
-# Whether a file starts like a web page.
-sub is_page {
-    open my $fh, '<', $_[0] or return;
-    read $fh, my $start, 512;
-    return $start =~ /^\s*<(!doctype html|html)/i;
+# What a server sent instead of a file, see @BLOCK_PAGES. Some files of CTAN look like that themselves.
+sub block_page {
+    my ($file, $path) = @_;
+    return if (-s $file // 0) > 1e6;
+    my $text   = slurp($file);
+    my $is_web = $path =~ /\.[sx]?html?$/i;
+    my ($what) = map { $_->[0] } grep { ($_->[2] || !$is_web) && $text =~ $_->[1] } @BLOCK_PAGES;
+    return if !$what || $master{$path} && md5($file) eq $master{$path}[3];
+    return $what;
 }
 
 # What people download most: installers and the archives of packages.
@@ -1012,9 +1043,10 @@ sub summary {
     $n{$_}++ for values %{ $m->{extra} // {} };
     my $support = sub { $m->{ $_[0] } eq '-' ? 'no' : $_[1] ? 'ok' : 'failed' };
     my ($web, $rsync) = ($support->('web', $m->{answers}), $support->('rsync', $m->{listed}));
-    $rsync = 'slow'    if $rsync eq 'failed' && ($m->{notice} // '') =~ /^rsync is too slow/;
-    $web   = ''        if $m->{is_partial};
-    $web   = 'blocked' if $web eq 'failed' && ($m->{notice} // '') =~ /answers with a web page/;
+    $rsync = 'slow' if $rsync eq 'failed' && ($m->{notice} // '') =~ /^rsync is too slow/;
+    $web   = ''     if $m->{is_partial};
+    $web   = 'blocked'
+        if $web && ($m->{answers} // 0) <= 1 && ($m->{notice} // '') =~ /answers with .* instead of files/;
     my $lag     = $m->{lag} // '';
     my $failure = $m->{failure} ? " ($m->{failure})" : '';
     my $refuses = $failure =~ /HTTP (401|403|429|503)/ && ($m->{answers} // 0) <= 1;
