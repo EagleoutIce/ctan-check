@@ -55,6 +55,21 @@ my @AGENTS =
     );
 my $AGENT = $AGENTS[0];
 
+# What servers change in every web page they send, which is harmless: what it is, and a pattern of what they
+# add, which is removed before the page is compared. For another case add a line, and a test.
+my @PAGE_EDITS = (
+    [
+        'an analytics script that the server adds',
+        qr{<script>\s*with\(document\)with\(body\)[^<]*id="tb-beacon-aplus"[^<]*\.alicdn\.com/[^<]*</script>}
+    ],
+    [
+        'a script for bot detection that Cloudflare adds',
+        qr{<script[^>]*>[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/[^<]*</script>}
+    ],
+    ['scripts that Cloudflare rewrites', qr{<script[^>]* src="/cdn-cgi/scripts/[^"<>]*"[^>]*></script>}],
+    ['scripts that Cloudflare rewrites', qr{<script[^>]*?\K type="[0-9a-f]{24}-text/javascript"}],
+);
+
 $ENV{LC_ALL}              = 'C';
 $ENV{TZ}                  = 'UTC';
 $ENV{RSYNC_CHECKSUM_LIST} = 'md5';    # the only one that all versions have
@@ -1482,23 +1497,13 @@ sub runs {
     return ('script', 'the web server runs it and sends what it prints');
 }
 
-# Whether a web page only differs in what servers such as Cloudflare change in all pages.
+# Whether a web page only differs in what servers such as Cloudflare change in all pages, see @PAGE_EDITS.
 sub is_rewritten {
     my ($ours, $theirs) = @_;
-    my $page = $theirs;
-    my $bot  = $page =~
-        s{<script[^>]*>[^<]*window\.__CF\$cv\$params=[^<]*/cdn-cgi/challenge-platform/[^<]*</script>}{}g;
-    $page =~ s{<script[^>]* src="/cdn-cgi/scripts/[^"<>]*"[^>]*></script>}{}g;
-    $page =~ s{(<script[^>]*?) type="[0-9a-f]{24}-text/javascript"}{$1}g;
-    my $track = $page =~
-        s{<script>\s*with\(document\)with\(body\)[^<]*id="tb-beacon-aplus"[^<]*\.alicdn\.com/[^<]*</script>}{}g;
+    my $page   = $theirs;
+    my ($edit) = map { my ($what, $added) = @$_; $page =~ s/$added//g ? $what : () } @PAGE_EDITS;
     my ($x, $y) = map { s/\s+//gr } $ours, $page;
-    return
-          $track           ? 'an analytics script that the server adds'
-        : $bot             ? 'a script for bot detection that Cloudflare adds'
-        : $page ne $theirs ? 'scripts that Cloudflare rewrites'
-        : 'white space that the server changes'
-        if $x eq $y;
+    return $edit // 'white space that the server changes' if $x eq $y;
 
     # Some servers put their own header and footer around each page. Scripts there are no harmless change.
     my $risky = sub {
