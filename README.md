@@ -62,7 +62,10 @@ was stopped.
   DOWN or BLOCKED from another machine.
 - The hours behind are from the `timestamp` file of the mirror. A warning tells when at least 20 old files changed
   on the master long before that, as some mirrors copy the timestamp but not all files.
-- Files updated in the last 24 hours, and older versions, count as outdated.
+- Files updated in the last 24 hours, and older versions, count as outdated. As anyone can give a changed file an older
+  date, only a version that the master had in an earlier run counts as `old`, else the file is `unsure` and gets a
+  warning. These versions are remembered in `ctan-check.evidence/versions.csv`, which starts empty: at first, all
+  older files are `unsure`.
 - A package is a directory with a zip of it beside it. When one of its files is
   new, all of them count as new, as updates bring files with older times.
 - Files a mirror lacks over HTTP(S) are asked for again a minute later, and are
@@ -107,7 +110,8 @@ bot check instead of files), DOWN.
 
 Cells of `ctan-check.csv`: `ok` same size and time, `hash` same MD5, `late`
 recently updated, `time` only the time differs, `size` other size, `bad` other
-content, `old` older version, `missing`, `extra`, `link` link on one side only,
+content, `old` a version that the master had before, `unsure` an older date, but no version known from the
+master, `missing`, `extra`, `link` link on one side only,
 `known` looked at and harmless, `minor` only line endings, dates or gzip header,
 `damaged` broken archive, `script` the web server runs the file (PHP) and sends
 what it prints, `comment` only TeX comments differ, empty for not checked. Differing cells add size, time

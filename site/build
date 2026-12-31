@@ -32,6 +32,7 @@ my %reason = (
     comment => ['TeX comments',  'only comments differ, which TeX skips'],
     known   => ['known',         'a difference that was looked at, see known.csv'],
     old     => ['older version', 'an older version than on the master'],
+    unsure  => ['older date',    'older, but not a version that the master is known to have had'],
     missing => ['missing',       'missing on the mirror'],
     extra   => ['extra',         'only on the mirror'],
     time    => ['other time',    'same size, other time'],
@@ -44,6 +45,7 @@ my %weight = (
     size    => 0,
     damaged => 1,
     old     => 2,
+    unsure  => 2,
     missing => 2,
     link    => 3,
     docs    => 3,
@@ -335,7 +337,7 @@ if ($last =~ /^([\d-]+)/) {
         in => [
             map {
                 my $m = $_;
-                map { [$m, @$_] } grep { $_->[5] !~ /^(old|missing|time|extra|link)$/ } @{ $found{$m} }
+                map { [$m, @$_] } grep { $_->[5] !~ /^(old|unsure|missing|time|extra|link)$/ } @{ $found{$m} }
             } sort keys %found
         ],
         out     => "$history/$1-files.csv",
