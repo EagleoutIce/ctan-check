@@ -985,6 +985,29 @@ settle(map { "$_/c" } qw(fixing unfixed evil));
         'an outdated copy of the master is replaced';
 }
 
+# Damage stays a finding until the file is checked again, also if there are many new files.
+system 'cp', '-a', "$www/master", "$www/filling";
+spew('filling/c/big.vf', $noise, 30 * $day);
+system 'cp', '-a', "$www/filling", "$www/rotten";
+spew('rotten/c/big.vf', $noise ^ join('', map { chr 1 << $_ % 8 } 1 .. 9000), 30 * $day);
+settle(map { "$_/c" } qw(filling rotten));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/filling";
+    my @kinds = (['kept', "$web/rotten"], ['keptrsync', "$refuse/rotten"]);
+    for my $kind (@kinds) {
+        is_deeply [check(@$kind)], [0, { rotten => 'DAMAGED 1 damaged' }], "$kind->[0]: damage is found";
+    }
+    for my $name (qw(filling rotten)) {
+        spew("$name/n/$_.sty", "new $_\n", 30 * $day) for 1 .. 200;
+        settle("$name/n");
+    }
+    for my $kind (@kinds) {
+        my ($name, $mirror) = @$kind;
+        is_deeply [check($name, qw(-d 0 -n 5 -w 1), $mirror)], [0, { rotten => 'DAMAGED 1 damaged' }],
+            "$name: damage is not forgotten";
+    }
+}
+
 # Changed documentation is no security issue.
 spew('master/c/manual.pdf', "manual\n", 30 * $day);
 settle('master/c');

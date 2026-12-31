@@ -1770,12 +1770,13 @@ sub read_master {
     return;
 }
 
-# Start from older results. With a listing, all other files are at least ok.
+# Start from older results. With a listing, all other files are at least ok. Findings about the content
+# stay until the file is checked again, as a listing says nothing about them.
 sub old_column {
     my ($m) = @_;
     my $old = $opt{f} ? '' : $column{ $m->{name} } // '';
     $old .= $CELL{''} x (@paths - length $old);
-    my $column = $m->{listed} ? $old =~ tr/#b/=/cr : $old =~ tr/#bm/ /cr;
+    my $column = $m->{listed} ? $old =~ tr/#bcder/=/cr : $old =~ tr/#bcdemor/ /cr;
     substr($column, $_->[2], 1) = $CELL{ok} for known(keys %{ $m->{delta} // {} });
     return $column;
 }
