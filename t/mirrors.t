@@ -179,6 +179,19 @@ sub background_child {
                     }
                 }
 
+                # The same, but it only begins with the last files: too few of them to be a block by their number.
+                if ($path =~ m{^/latecheck/}) {
+                    open my $log, '+>>', "$tmp/latecheck" or die $!;
+                    print {$log} "$path\n" if $path =~ m{/v/\d+\.sty$};
+                    $log->flush;
+                    seek $log, 0, 0;
+                    my $count = () = <$log>;
+                    if ($count > 26 && $path =~ m{/v/|/timestamp$}) {
+                        $client->send_response(HTTP::Response->new(200, 'OK', [], bot_check($count)));
+                        next;
+                    }
+                }
+
                 # Refuse all after 150 requests.
                 if ($path =~ m{^/limited/}) {
                     open my $log, '+>>', "$tmp/limited" or die $!;
@@ -1061,6 +1074,19 @@ system 'cp', '-a', "$www/refusing", "$www/botcheck";
     open my $log, '<', "$tmp/botcheck" or die $!;
     my $asked = () = <$log>;
     cmp_ok $asked, '<=', 260, 'stop at the bot check';
+}
+
+# Also if it begins so late that only a few files are replaced.
+system 'cp', '-a', "$www/master", "$www/latecheck";
+spew("latecheck/v/$_.sty", "file $_\n", 30 * $day) for 1 .. 30;
+settle('latecheck/v');
+{
+    local $ENV{CTAN_MASTER} = "$rsync/latecheck";
+    my ($code) = check('latecheck', "$web/latecheck");
+    is $code, 0, 'a late bot check is no change';
+    my ($row) = @{ read_csv('latecheck.mirrors') };
+    is $row->{notice}, 'answers with a bot check of Tencent EdgeOne instead of files', 'and is named';
+    unlike $row->{differences}, qr/bad/, 'and leaves no finding';
 }
 
 # A single file that looks like a web page can hide a change. Some files of CTAN do look like one.

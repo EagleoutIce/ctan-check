@@ -433,6 +433,7 @@ sub downloads {
         my $answers = grep { is_answer($_->[0]) } values %answer;
         last if $answers < 100;
         delete $answer{ pop @asked } while !is_answer($answer{ $asked[-1] }[0]);
+        delete @answer{ grep { $answer{$_}[0] eq 'page' } keys %answer };
         my ($page) = grep { defined } map { $_->[2] } values %new;
         add_notice($m, "stops answering after $answers requests" . ($page ? ", then sends $page" : ''));
         last;
@@ -797,6 +798,13 @@ sub check_content {
         # change, those are asked for again, and then judged like all other content.
         my @pages      = grep { $code{$_} eq 'page' } sort keys %code;
         my $is_blocked = @pages && (@pages >= $MANY_PAGES || 2 * @pages >= keys %code);
+
+        # If the server only now began to block us, the timestamp, which it did send, is such a page too.
+        if (@pages && !$is_blocked) {
+            sleep $AGAIN;
+            my %probe = web_files($m->{web}, "$m->{dir}/probe", 'timestamp');
+            $is_blocked = ($probe{timestamp}[0] // '') eq 'page';
+        }
         add_notice($m, "answers with $answer{ $pages[0] }[2] instead of files") if $is_blocked;
         my %other = map { $_ => 1 } grep { $_ ne host($m->{web}) } map { host($_->[1]) } values %answer;
         add_notice($m, map { "redirects to $_" } sort keys %other);
