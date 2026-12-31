@@ -1863,6 +1863,15 @@ sub old_column {
     my ($m) = @_;
     my $old = $opt{f} ? '' : $column{ $m->{name} } // '';
     $old .= $CELL{''} x (@paths - length $old);
+
+    # Findings of an earlier run can turn out to be a block that was not known then.
+    my $copies = evidence_of($m->{name}) . '/web';
+    my @pages;
+    while ($old =~ /[bcder]/g) {
+        my $path = $paths[$-[0]];
+        push @pages, $path if block_page("$copies/$path", $path);
+    }
+    if (@pages >= $MANY_PAGES) { substr($old, $master{$_}[2], 1) = $CELL{''} for @pages }
     my $column = $m->{listed} ? $old =~ tr/#bcder/=/cr : $old =~ tr/#bcdemoru/ /cr;
     substr($column, $_->[2], 1) = $CELL{ok} for known(keys %{ $m->{delta} // {} });
     return $column;

@@ -1080,6 +1080,24 @@ settle(map { "$_/c" } qw(weblike webchanged webhidden));
     is join('', map { $_->{notice} } @{ read_csv('weblike.mirrors') }), '', 'and are no block';
 }
 
+# Findings of an earlier run that were a bot check are dropped, as soon as it is known.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(before mistaken);
+spew("before/v/$_.sty",   "file $_\n",  30 * $day) for 1 .. 12;
+spew("mistaken/v/$_.sty", "other $_\n", 30 * $day) for 1 .. 12;
+settle(map { "$_/v" } qw(before mistaken));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/before";
+    is_deeply [check('mistaken', "$web/mistaken")], [1, { mistaken => 'MODIFIED 12 bad' }], 'findings';
+    for my $copy (glob "$tmp/mistaken.evidence/*_mistaken/web/v/*.sty") {
+        open my $fh, '>', $copy or die "$copy: $!";
+        print {$fh} bot_check(rand);
+        close $fh or die "$copy: $!";
+    }
+    system 'cp', '-a', "$www/before/v", "$www/mistaken/";
+    is_deeply [check('mistaken', qw(-d 0 -n 3), "$web/mistaken")], [0, { mistaken => 'OK' }],
+        'findings that were a bot check are dropped';
+}
+
 # Changed documentation is no security issue.
 spew('master/c/manual.pdf', "manual\n", 30 * $day);
 settle('master/c');
