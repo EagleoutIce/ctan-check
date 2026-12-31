@@ -104,6 +104,8 @@ jobs:
             ctan-check.log
             mirrors.csv
             ctan-check.evidence
+          # Copies of files such as .depend are evidence too.
+          include-hidden-files: true
 
   merge:
     if: always() && needs.test.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
@@ -199,6 +201,8 @@ jobs:
             ctan-check.log
             mirrors.csv
             ctan-check.evidence
+          # Copies of files such as .depend are evidence too.
+          include-hidden-files: true
 
 
   # Show on the page that a check is running, and publish the results.

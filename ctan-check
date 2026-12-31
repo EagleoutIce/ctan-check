@@ -1916,10 +1916,15 @@ sub old_column {
     my $old = $opt{f} ? '' : $column{ $m->{name} } // '';
     $old .= $CELL{''} x (@paths - length $old);
 
-    # Findings of an earlier run can turn out to be a block that was not known then.
-    my $copies = evidence_of($m->{name}) . '/web';
-    my @pages  = grep { block_page("$copies/$_", $_) } paths_with($CONTENT, $old);
-    if (@pages >= $MANY_PAGES) { substr($old, $master{$_}[2], 1) = $CELL{''} for @pages }
+    # Findings of an earlier run can turn out to be a block that was not known then. Those without a copy
+    # are then as doubtful, so check them anew.
+    my $copies  = evidence_of($m->{name});
+    my @content = paths_with($CONTENT, $old);
+    my @pages   = grep { block_page("$copies/web/$_", $_) } @content;
+    if (@pages >= $MANY_PAGES) {
+        push @pages, grep { !-e "$copies/web/$_" && !-e "$copies/rsync/$_" } @content;
+        substr($old, $master{$_}[2], 1) = $CELL{''} for @pages;
+    }
     my ($keep, $else) = $m->{listed} ? ($CONTENT, $CELL{ok}) : ($KEPT, $CELL{''});
     my $column = $old =~ s/(?!$CELL{hash}|$keep)./$else/gr;
     substr($column, $_->[2], 1) = $CELL{ok} for known(keys %{ $m->{delta} // {} });
