@@ -1622,7 +1622,7 @@ sub classify {
     my ($worst) = map {
         my $c = $_;
         grep { $_->[0] eq $c } @found
-    } qw(bad docs damaged minor);
+    } qw(bad docs comment damaged minor);
     return $worst ? @$worst : ('minor', 'only the zip directory differs');
 }
 

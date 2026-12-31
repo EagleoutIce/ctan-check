@@ -773,6 +773,19 @@ settle(map { "$_/c" } qw(comments comment lineend guard catcode diz));
     is $row->{warning}, '2 files with other comments', 'comments are named';
 }
 
+# The same within a zip file: the comment is named, and is more than another zip directory.
+system 'cp', '-a', "$www/zmaster", "$www/zcomment";
+zipped('zcomment/z/z.zip', 'z.sty' => "\\def\\z{1}\n% new\n", 'z.pdf' => "%PDF-1.4 one\n");
+utime $now - 30 * $day, $now - 30 * $day, "$www/zcomment/z/z.zip";
+settle('zcomment/z');
+{
+    local $ENV{CTAN_MASTER} = "$rsync/zmaster";
+    is_deeply [check('zcomment', "$rsync/zcomment")], [0, { zcomment => 'DIFFERS 1 comment' }],
+        'changed comments in a zip file';
+    my ($zip) = grep { $_->{path} eq 'z/z.zip' } @{ read_csv('zcomment') };
+    like $zip->{"$rsync/zcomment"}, qr/^comment z\.sty: line 2 is now "% new"/, 'the comment is named';
+}
+
 # Files that were not reached in the time for downloads are not failures.
 {
     local $ENV{CTAN_RATE} = '1/s';
