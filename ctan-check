@@ -1172,7 +1172,15 @@ sub merge {
             remove_tree(evidence_of($name));
             system 'cp', '-a', $copies, evidence_of($name) if -d $copies;
         }
-        system "cp -an '$dir/ctan-check.evidence/master' '$evidence/' 2>/dev/null";
+
+        # Parts can have copies of earlier versions: those of the current one win.
+        my $from = "$dir/ctan-check.evidence/master";
+        for my $path (map { substr $_, length "$from/" } files_in($from)) {
+            my $to = "$evidence/master/$path";
+            next if -e $to && md5("$from/$path") ne ($master{$path} ? $master{$path}[3] : '');
+            make_path(dirname($to));
+            system 'cp', '-p', "$from/$path", $to;
+        }
     }
     %column = (%{ $base{column} }, %{ $take{column} });
     %detail = (%{ $base{detail} }, %{ $take{detail} });
@@ -1363,7 +1371,11 @@ sub explain {
     my ($m) = @_;
     my @copies = @{ $m->{copies} // [] } or return;
     make_path($evidence);
-    rsync_files($MASTER, "$evidence/master", grep { !-e "$evidence/master/$_" } @copies);
+
+    # A copy of an earlier run can be outdated, and would then make an old version look fine.
+    my @wanted = grep { md5("$evidence/master/$_") ne ($master{$_}[3] || '-') } @copies;
+    unlink map { "$evidence/master/$_" } @wanted;
+    rsync_files($MASTER, "$evidence/master", @wanted);
     unlink "$evidence/master.files";
     my @doubtful;
     for my $path (grep { substr($m->{column}, $master{$_}[2], 1) =~ /[bs]/ } @copies) {

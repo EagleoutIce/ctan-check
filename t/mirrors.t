@@ -353,6 +353,18 @@ is_deeply [$old->{"$web/good"}, $old->{"$web/tampered"} =~ s/ .*//r, $old->{prob
     'merged results';
 ok -f "$tmp/merged.evidence/127.0.0.1_" . $http->sockport . '_tampered/web/c/old.sty', 'copies are merged';
 
+# A copy of an earlier version of the master gives way to that of a part.
+{
+    my $copy = "$tmp/merged.evidence/master/c/old.sty";
+    open my $fh, '>', $copy or die "$copy: $!";
+    print {$fh} "an earlier version\n";
+    close $fh or die "$copy: $!";
+    local $ENV{CTAN_MIRRORS} = "$tmp/merged.mirrors.csv";
+    system $^X, "$root/ctan-check", '-m', '-o', "$tmp/merged.csv", "$tmp/pa", "$tmp/pb";
+    open $fh, '<', $copy or die "$copy: $!";
+    is scalar <$fh>, "content of old.sty\n", 'a merge replaces an outdated copy of the master';
+}
+
 # A part that hashed nothing does not make the merge forget hashes of the master.
 check('pc', 'http://127.0.0.1:1/down');
 make_path("$tmp/pc");
@@ -954,6 +966,23 @@ my $noise = join '', map { chr(($_ * 7) % 251) } 1 .. 9000;
     my @attacks = qw(control member checksum patch);
     is_deeply [check('disguised', map { "$rsync/$_" } @attacks)],
         [1, { map { $_ => 'MODIFIED 1 bad' } @attacks }], 'attacks that look like damage are found';
+}
+
+# The copy of the master from an earlier run is not what a later version is compared with.
+system 'cp', '-a', "$www/master", "$www/$_" for qw(fixing unfixed);
+spew("$_/c/fix.sty", "\\def\\a{1}\n", 30 * $day) for qw(fixing unfixed);
+system 'cp', '-a', "$www/fixing", "$www/evil";
+spew('evil/c/fix.sty', "\\input{evil}\n", 30 * $day);
+settle(map { "$_/c" } qw(fixing unfixed evil));
+{
+    local $ENV{CTAN_MASTER} = "$rsync/fixing";
+    is_deeply [check('fixing', "$rsync/evil")], [1, { evil => 'MODIFIED 1 bad' }],
+        'a copy of the master is kept';
+    spew('fixing/c/fix.sty',  "\\def\\a{1} \\fixed\n", 20 * $day);
+    spew('unfixed/c/fix.sty', "\\def\\a{1}\n",         15 * $day);
+    settle(map { "$_/c" } qw(fixing unfixed));
+    is_deeply [check('fixing', "$rsync/unfixed")], [1, { unfixed => 'MODIFIED 1 bad' }],
+        'an outdated copy of the master is replaced';
 }
 
 # Changed documentation is no security issue.
